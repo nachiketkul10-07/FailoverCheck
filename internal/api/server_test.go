@@ -78,3 +78,67 @@ func TestSecurityRejectsArbitraryFieldsAndDisallowedScenario(t *testing.T) {
 		t.Fatalf("expected cluster_not_ready, got %v", errBody)
 	}
 }
+
+
+func TestStartRunRejectedDuringRecovery(t *testing.T) {
+	srv := newTestServer()
+	srv.lifecycleMu.Lock()
+	srv.recovering = true
+	srv.lifecycleMu.Unlock()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/runs", bytes.NewBufferString(`{"scenario_id":"fc-01-primary-crash"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 while recovering, got %d", rec.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body["code"] != "cluster_recovering" {
+		t.Fatalf("expected cluster_recovering, got %q", body["code"])
+	}
+}
+
+func TestRecoverRejectedWhenClusterIsNotDegradedOrBlocked(t *testing.T) {
+	srv := newTestServer()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/system/recover", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for a healthy/initializing cluster, got %d", rec.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body["code"] != "recovery_not_required" {
+		t.Fatalf("expected recovery_not_required, got %q", body["code"])
+	}
+}
+
+func TestRecoverRejectsDuplicateRecoveryRequest(t *testing.T) {
+	srv := newTestServer()
+	srv.lifecycleMu.Lock()
+	srv.recovering = true
+	srv.lifecycleMu.Unlock()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/system/recover", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate recovery, got %d", rec.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body["code"] != "recovery_in_progress" {
+		t.Fatalf("expected recovery_in_progress, got %q", body["code"])
+	}
+}
