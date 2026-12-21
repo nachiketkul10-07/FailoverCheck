@@ -1,0 +1,94 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+      - name: Check Go formatting
+        run: test -z "$(gofmt -l cmd internal)"
+      - name: Go vet
+        run: go vet ./...
+      - name: Go unit and security tests with race detector
+        run: go test -v -race ./...
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Run unit tests
+        run: npm test
+      - name: TypeScript check and production build
+        run: npm run build
+
+  cluster-integration:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build production Docker image
+        run: docker build -t failovercheck-ci .
+      - name: Start 512MB container and run real Patroni failover
+        run: |
+          docker run -d --name fc-ci --memory=512m --memory-swap=512m -p 18080:8080 failovercheck-ci
+          for i in $(seq 1 45); do
+            if curl -sf http://127.0.0.1:18080/api/v1/status | grep -q '"ready":true'; then
+              echo "Cluster ready!"
+              break
+            fi
+            sleep 2
+          done
+          curl -sf http://127.0.0.1:18080/api/v1/status | grep -q '"ready":true'
+
+          # Trigger real unexpected primary crash FC-01
+          RUN_JSON=$(curl -sf -X POST http://127.0.0.1:18080/api/v1/runs \
+            -H "Content-Type: application/json" \
+            -d '{"scenario_id":"fc-01-primary-crash"}')
+          RUN_ID=$(echo "$RUN_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+          echo "Started FC-01 run $RUN_ID"
+
+          for i in $(seq 1 45); do
+            STATE=$(curl -sf "http://127.0.0.1:18080/api/v1/runs/$RUN_ID" | python3 -c "import sys,json; print(json.load(sys.stdin)['state'])")
+            echo "Run state: $STATE"
+            if [ "$STATE" = "completed" ] || [ "$STATE" = "failed" ]; then
+              break
+            fi
+            sleep 2
+          done
+
+          FINAL=$(curl -sf "http://127.0.0.1:18080/api/v1/runs/$RUN_ID")
+          echo "$FINAL"
+          echo "$FINAL" | grep -q '"state":"completed"'
+          echo "$FINAL" | grep -q '"sql_verified":true'
+
+          # Verify JSON, HTML, and JUnit XML reports
+          curl -sf "http://127.0.0.1:18080/api/v1/runs/$RUN_ID/report?format=json" | grep -q "$RUN_ID"
+          curl -sf "http://127.0.0.1:18080/api/v1/runs/$RUN_ID/report?format=html" | grep -q "FailoverCheck Evidence Report"
+          curl -sf "http://127.0.0.1:18080/api/v1/runs/$RUN_ID/report?format=junit" | grep -q "<testsuite"
+
+          # Negative security test: reject disallowed scenario
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:18080/api/v1/runs \
+            -H "Content-Type: application/json" \
+            -d '{"scenario_id":"rm -rf /"}')
+          test "$CODE" = "400"
+      - name: Cleanup container
+        if: always()
+        run: docker rm -f fc-ci || true

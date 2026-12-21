@@ -1,0 +1,46 @@
+scope: failovercheck
+namespace: /service/
+name: pg-b
+
+restapi:
+  listen: 127.0.0.1:8009
+  connect_address: 127.0.0.1:8009
+
+etcd3:
+  hosts: 127.0.0.1:2379
+
+postgresql:
+  listen: 127.0.0.1:5433
+  connect_address: 127.0.0.1:5433
+  data_dir: /var/lib/postgresql/data-b
+  bin_dir: /usr/lib/postgresql/15/bin
+  pgpass: /var/lib/postgresql/.pgpass_b
+  authentication:
+    replication:
+      username: replicator
+      password: __REPL_PASSWORD__
+    superuser:
+      username: postgres
+      password: __SUPER_PASSWORD__
+    rewind:
+      username: rewind_user
+      password: __REWIND_PASSWORD__
+  parameters:
+    unix_socket_directories: '/var/run/postgresql'
+    shared_buffers: 16MB
+    work_mem: 1MB
+    maintenance_work_mem: 16MB
+    wal_buffers: 512kB
+    min_wal_size: 32MB
+    max_wal_size: 64MB
+    max_connections: 25
+    max_worker_processes: 2
+    max_parallel_workers: 0
+    max_parallel_workers_per_gather: 0
+    jit: "off"
+
+tags:
+  nofailover: false
+  noloadbalance: false
+  clonefrom: false
+  nosync: false

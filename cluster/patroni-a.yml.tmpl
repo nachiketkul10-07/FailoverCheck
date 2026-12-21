@@ -1,0 +1,92 @@
+scope: failovercheck
+namespace: /service/
+name: pg-a
+
+restapi:
+  listen: 127.0.0.1:8008
+  connect_address: 127.0.0.1:8008
+
+etcd3:
+  hosts: 127.0.0.1:2379
+
+bootstrap:
+  dcs:
+    ttl: 10
+    loop_wait: 2
+    retry_timeout: 5
+    maximum_lag_on_failover: 1048576
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+        wal_level: replica
+        hot_standby: "on"
+        wal_keep_size: 32MB
+        max_wal_senders: 4
+        max_replication_slots: 4
+        wal_log_hints: "on"
+        shared_buffers: 16MB
+        work_mem: 1MB
+        maintenance_work_mem: 16MB
+        wal_buffers: 512kB
+        min_wal_size: 32MB
+        max_wal_size: 64MB
+        max_connections: 25
+        max_worker_processes: 2
+        max_parallel_workers: 0
+        max_parallel_workers_per_gather: 0
+        jit: "off"
+        log_min_duration_statement: -1
+        logging_collector: "off"
+        shared_preload_libraries: ""
+
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+
+  pg_hba:
+    - host replication replicator 127.0.0.1/32 scram-sha-256
+    - host all all 127.0.0.1/32 scram-sha-256
+    - local all all trust
+
+  users:
+    appuser:
+      password: __APP_PASSWORD__
+      options:
+        - createdb
+
+postgresql:
+  listen: 127.0.0.1:5432
+  connect_address: 127.0.0.1:5432
+  data_dir: /var/lib/postgresql/data-a
+  bin_dir: /usr/lib/postgresql/15/bin
+  pgpass: /var/lib/postgresql/.pgpass_a
+  authentication:
+    replication:
+      username: replicator
+      password: __REPL_PASSWORD__
+    superuser:
+      username: postgres
+      password: __SUPER_PASSWORD__
+    rewind:
+      username: rewind_user
+      password: __REWIND_PASSWORD__
+  parameters:
+    unix_socket_directories: '/var/run/postgresql'
+    shared_buffers: 16MB
+    work_mem: 1MB
+    maintenance_work_mem: 16MB
+    wal_buffers: 512kB
+    min_wal_size: 32MB
+    max_wal_size: 64MB
+    max_connections: 25
+    max_worker_processes: 2
+    max_parallel_workers: 0
+    max_parallel_workers_per_gather: 0
+    jit: "off"
+
+tags:
+  nofailover: false
+  noloadbalance: false
+  clonefrom: false
+  nosync: false

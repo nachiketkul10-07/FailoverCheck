@@ -1,0 +1,16 @@
+services:
+  failovercheck-lab:
+    build: .
+    container_name: failovercheck-lab
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: "8080"
+      CORS_ALLOW_ORIGINS: "http://localhost:5173,http://127.0.0.1:5173"
+    mem_limit: 512m
+    memswap_limit: 512m
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8080/health/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 3

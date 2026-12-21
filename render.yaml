@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: failovercheck
+    runtime: docker
+    plan: free
+    healthCheckPath: /health/live
+    autoDeploy: false
