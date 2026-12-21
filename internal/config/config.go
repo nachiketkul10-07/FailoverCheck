@@ -10,23 +10,28 @@ import (
 )
 
 type Config struct {
-	Port                  string
-	BootID                string
-	StartedAt             time.Time
-	CORSAllowOrigins      []string
-	TrustProxyHeaders     bool
-	PGAppDSN              string
-	PGDirectHAProxyDSN    string
-	PGSuperPassword       string
-	CooldownSeconds       int
-	MaxRunDurationSeconds int
-	MinMemoryHeadroomMB   int64
-	EtcdURL               string
-	PatroniAURL           string
-	PatroniBURL           string
-	ToxiproxyURL          string
-	HAProxyStatsURL       string
-	GitHubRepoURL         string
+	Port                   string
+	BootID                 string
+	StartedAt              time.Time
+	IsRender               bool
+	CORSAllowOrigins       []string
+	TrustProxyHeaders      bool
+	TrustCloudflareHeaders bool
+	OperatorToken          string
+	PGAppDSN               string
+	PGDirectHAProxyDSN     string
+	PGReaderDSN            string
+	PGSuperPassword        string
+	CooldownSeconds        int
+	MaxRunDurationSeconds  int
+	MinMemoryHeadroomMB    int64
+	EtcdURL                string
+	EtcdProxyURL           string
+	PatroniAURL            string
+	PatroniBURL            string
+	ToxiproxyURL           string
+	HAProxyStatsURL        string
+	GitHubRepoURL          string
 }
 
 func Load() Config {
@@ -52,31 +57,38 @@ func Load() Config {
 	maxDur := envInt("FC_MAX_RUN_DURATION_SECONDS", 120)
 	headroom := int64(envInt("FC_MEMORY_HEADROOM_MIN_MB", 48))
 
-	trustProxy := strings.EqualFold(os.Getenv("TRUST_PROXY_HEADERS"), "true") || os.Getenv("RENDER") == "true"
+	isRender := os.Getenv("RENDER") == "true"
+	trustProxy := strings.EqualFold(os.Getenv("TRUST_PROXY_HEADERS"), "true") || isRender
+	trustCF := strings.EqualFold(os.Getenv("TRUST_CLOUDFLARE_HEADERS"), "true")
 
 	repoURL := strings.TrimSpace(os.Getenv("GITHUB_REPO_URL"))
 	if repoURL == "" {
-		repoURL = "https://github.com/failovercheck/failovercheck"
+		repoURL = "https://github.com/nachiketkul10-07/FailoverCheck"
 	}
 
 	return Config{
-		Port:                  port,
-		BootID:                uuid.NewString(),
-		StartedAt:             time.Now().UTC(),
-		CORSAllowOrigins:      origins,
-		TrustProxyHeaders:     trustProxy,
-		PGAppDSN:              os.Getenv("FC_PG_DSN"),
-		PGDirectHAProxyDSN:    os.Getenv("FC_PG_DIRECT_HAPROXY_DSN"),
-		PGSuperPassword:       os.Getenv("FC_SUPER_PASSWORD"),
-		CooldownSeconds:       cooldown,
-		MaxRunDurationSeconds: maxDur,
-		MinMemoryHeadroomMB:   headroom,
-		EtcdURL:               "http://127.0.0.1:2379",
-		PatroniAURL:           "http://127.0.0.1:8008",
-		PatroniBURL:           "http://127.0.0.1:8009",
-		ToxiproxyURL:          "http://127.0.0.1:8474",
-		HAProxyStatsURL:       "http://127.0.0.1:7000/stats;csv",
-		GitHubRepoURL:         repoURL,
+		Port:                   port,
+		BootID:                 uuid.NewString(),
+		StartedAt:              time.Now().UTC(),
+		IsRender:               isRender,
+		CORSAllowOrigins:       origins,
+		TrustProxyHeaders:      trustProxy,
+		TrustCloudflareHeaders: trustCF,
+		OperatorToken:          strings.TrimSpace(os.Getenv("FC_OPERATOR_TOKEN")),
+		PGAppDSN:               os.Getenv("FC_PG_DSN"),
+		PGDirectHAProxyDSN:     os.Getenv("FC_PG_DIRECT_HAPROXY_DSN"),
+		PGReaderDSN:            os.Getenv("FC_PG_READER_DSN"),
+		PGSuperPassword:        os.Getenv("FC_SUPER_PASSWORD"),
+		CooldownSeconds:        cooldown,
+		MaxRunDurationSeconds:  maxDur,
+		MinMemoryHeadroomMB:    headroom,
+		EtcdURL:                "http://127.0.0.1:2379",
+		EtcdProxyURL:           "http://127.0.0.1:12379",
+		PatroniAURL:            "http://127.0.0.1:8008",
+		PatroniBURL:            "http://127.0.0.1:8009",
+		ToxiproxyURL:           "http://127.0.0.1:8474",
+		HAProxyStatsURL:        "http://127.0.0.1:7000/stats;csv",
+		GitHubRepoURL:          repoURL,
 	}
 }
 

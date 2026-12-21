@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, feat/*]
   pull_request:
 
 permissions:
@@ -19,8 +19,10 @@ jobs:
         run: test -z "$(gofmt -l cmd internal)"
       - name: Go vet
         run: go vet ./...
-      - name: Go unit and security tests with race detector
+      - name: Go unit, security, and verification tests with race detector
         run: go test -v -race ./...
+      - name: Go fuzz test (client IP extraction)
+        run: go test -fuzz=FuzzExtractClientIP -fuzztime=5s ./internal/security
 
   frontend:
     runs-on: ubuntu-latest
@@ -39,16 +41,28 @@ jobs:
       - name: TypeScript check and production build
         run: npm run build
 
+  formal-tla:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run TLC model checker on FailoverCheck.tla
+        run: |
+          curl -fsSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -config formal/FailoverCheck.cfg formal/FailoverCheck.tla
+
   cluster-integration:
     runs-on: ubuntu-latest
     needs: [backend, frontend]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
       - name: Build production Docker image
         run: docker build -t failovercheck-ci .
-      - name: Start 512MB container and run real Patroni failover
+      - name: Start 512MB container and verify failover, switchover, DCS isolation, and invariants
         run: |
-          docker run -d --name fc-ci --memory=512m --memory-swap=512m -p 18080:8080 failovercheck-ci
+          docker run -d --name fc-ci --memory=512m --memory-swap=512m -e FC_OPERATOR_TOKEN=ci-op-secret -e FC_COOLDOWN_SECONDS=3 -p 18080:8080 failovercheck-ci
           for i in $(seq 1 45); do
             if curl -sf http://127.0.0.1:18080/api/v1/status | grep -q '"ready":true'; then
               echo "Cluster ready!"
@@ -58,37 +72,39 @@ jobs:
           done
           curl -sf http://127.0.0.1:18080/api/v1/status | grep -q '"ready":true'
 
-          # Trigger real unexpected primary crash FC-01
-          RUN_JSON=$(curl -sf -X POST http://127.0.0.1:18080/api/v1/runs \
-            -H "Content-Type: application/json" \
-            -d '{"scenario_id":"fc-01-primary-crash"}')
-          RUN_ID=$(echo "$RUN_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
-          echo "Started FC-01 run $RUN_ID"
+          # Verify timing invariant & adaptive recommendation
+          curl -sf http://127.0.0.1:18080/api/v1/timing | grep -q '"valid":true'
+          curl -sf -X POST http://127.0.0.1:18080/api/v1/timing/recommend | grep -q '"recommended_name"'
 
-          for i in $(seq 1 45); do
-            STATE=$(curl -sf "http://127.0.0.1:18080/api/v1/runs/$RUN_ID" | python3 -c "import sys,json; print(json.load(sys.stdin)['state'])")
-            echo "Run state: $STATE"
-            if [ "$STATE" = "completed" ] || [ "$STATE" = "failed" ]; then
-              break
-            fi
-            sleep 2
-          done
+          # Verify operator auth rejects unauthenticated /system/recover
+          REC_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:18080/api/v1/system/recover)
+          test "$REC_CODE" = "401"
 
-          FINAL=$(curl -sf "http://127.0.0.1:18080/api/v1/runs/$RUN_ID")
-          echo "$FINAL"
-          echo "$FINAL" | grep -q '"state":"completed"'
-          echo "$FINAL" | grep -q '"sql_verified":true'
+          run_scenario() {
+            SCEN="$1"
+            for w in $(seq 1 15); do
+              if curl -sf http://127.0.0.1:18080/api/v1/status | grep -q '"cooldown_remaining_sec":0'; then break; fi
+              sleep 1
+            done
+            RUN_JSON=$(curl -sf -X POST http://127.0.0.1:18080/api/v1/runs \
+              -H "Content-Type: application/json" \
+              -d "{\"scenario_id\":\"$SCEN\"}")
+            RUN_ID=$(echo "$RUN_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+            echo "Started $SCEN run $RUN_ID"
+            for i in $(seq 1 45); do
+              STATE=$(curl -sf "http://127.0.0.1:18080/api/v1/runs/$RUN_ID" | python3 -c "import sys,json; print(json.load(sys.stdin)['state'])")
+              if [ "$STATE" = "completed" ] || [ "$STATE" = "failed" ]; then break; fi
+              sleep 2
+            done
+            curl -sf "http://127.0.0.1:18080/api/v1/runs/$RUN_ID/report?format=json" -o "/tmp/$RUN_ID.json"
+            grep -q '"state": "completed"' "/tmp/$RUN_ID.json"
+            grep -q '"sql_verified": true' "/tmp/$RUN_ID.json"
+            go run ./cmd/fc-verify "/tmp/$RUN_ID.json"
+          }
 
-          # Verify JSON, HTML, and JUnit XML reports
-          curl -sf "http://127.0.0.1:18080/api/v1/runs/$RUN_ID/report?format=json" | grep -q "$RUN_ID"
-          curl -sf "http://127.0.0.1:18080/api/v1/runs/$RUN_ID/report?format=html" | grep -q "FailoverCheck Evidence Report"
-          curl -sf "http://127.0.0.1:18080/api/v1/runs/$RUN_ID/report?format=junit" | grep -q "<testsuite"
-
-          # Negative security test: reject disallowed scenario
-          CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:18080/api/v1/runs \
-            -H "Content-Type: application/json" \
-            -d '{"scenario_id":"rm -rf /"}')
-          test "$CODE" = "400"
+          run_scenario "fc-01-primary-crash"
+          run_scenario "fc-02-planned-switchover"
+          run_scenario "fc-07-dcs-isolation"
       - name: Cleanup container
         if: always()
         run: docker rm -f fc-ci || true

@@ -51,8 +51,9 @@ func (s *Server) buildRouter() chi.Router {
 	r.Use(security.MaxBodyBytes(16 * 1024))
 	r.Use(security.RequireJSONForPOST)
 
-	readLimiter := security.NewIPRateLimiter(120, 40, s.cfg.TrustProxyHeaders)
-	writeLimiter := security.NewIPRateLimiter(12, 4, s.cfg.TrustProxyHeaders)
+	readLimiter := security.NewIPRateLimiter(120, 40, s.cfg.TrustProxyHeaders, s.cfg.TrustCloudflareHeaders)
+	writeLimiter := security.NewIPRateLimiter(12, 4, s.cfg.TrustProxyHeaders, s.cfg.TrustCloudflareHeaders)
+	opAuth := security.RequireOperatorAuth(s.cfg.OperatorToken, s.cfg.IsRender)
 
 	r.Get("/health/live", s.handleLive)
 
@@ -66,12 +67,15 @@ func (s *Server) buildRouter() chi.Router {
 			g.Get("/runs/{runId}/report", s.handleGetReport)
 			g.Get("/metrics", s.handleMetrics)
 			g.Get("/cluster/topology", s.handleTopology)
+			g.Get("/timing", s.handleGetTiming)
 			g.Get("/openapi.json", s.handleOpenAPI)
 		})
 		api.With(security.RateLimitMiddleware(writeLimiter)).Group(func(g chi.Router) {
 			g.Post("/runs", s.handleStartRun)
 			g.Post("/runs/{runId}/cancel", s.handleCancelRun)
-			g.Post("/system/recover", s.handleRecover)
+			g.Post("/timing/recommend", s.handleRecommendTiming)
+			g.With(opAuth).Post("/timing/apply", s.handleApplyTiming)
+			g.With(opAuth).Post("/system/recover", s.handleRecover)
 		})
 	})
 
@@ -94,6 +98,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	topo := sup.CurrentTopology(ctx)
 	mem := sup.ReadMemoryMetrics()
 	cpu := sup.ReadCPUMetrics()
+	pool := s.mgr.PoolMetrics(ctx)
+	timing, _ := sup.ReadPatroniTiming(ctx)
 
 	writeJSON(w, http.StatusOK, models.SystemStatus{
 		State:                st,
@@ -106,10 +112,13 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		CooldownRemainingSec: s.orch.CooldownRemainingSec(),
 		Memory:               mem,
 		CPU:                  cpu,
+		Pool:                 pool,
+		Timing:               timing,
 		Topology:             topo,
 		Limitations: []string{
 			"Single-host laboratory: PostgreSQL primary, replica, and etcd share one container and cannot survive host/AZ failure.",
-			"Single etcd member is not an HA etcd quorum.",
+			"Single etcd member is a 1-member quorum and cannot tolerate etcd member failures.",
+			"Asynchronous WAL streaming can lose acknowledged writes if the primary crashes before WAL reaches the standby.",
 			"Render Free spins down after 15 minutes of inactivity (~1 min cold start) and uses an ephemeral filesystem.",
 		},
 	})
@@ -235,19 +244,70 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.mgr.Supervisor().CurrentTopology(ctx))
 }
 
+func (s *Server) handleGetTiming(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	t, err := s.mgr.Supervisor().ReadPatroniTiming(ctx)
+	if err != nil {
+		security.WriteJSONError(w, http.StatusServiceUnavailable, "timing_unavailable", security.SanitizeError(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
+func (s *Server) handleRecommendTiming(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.mgr.Supervisor().RecommendTimingProfiles(ctx))
+}
+
+type applyTimingReq struct {
+	LoopWait     int `json:"loop_wait"`
+	RetryTimeout int `json:"retry_timeout"`
+	TTL          int `json:"ttl"`
+}
+
+func (s *Server) handleApplyTiming(w http.ResponseWriter, r *http.Request) {
+	st, _ := s.mgr.State()
+	if st != models.ClusterReady || s.orch.ActiveRunID() != "" {
+		security.WriteJSONError(w, http.StatusConflict, "cluster_not_ready", "Timing changes require a healthy idle cluster")
+		return
+	}
+	var req applyTimingReq
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		security.WriteJSONError(w, http.StatusBadRequest, "invalid_payload", "Invalid timing configuration JSON")
+		return
+	}
+	valid, errs, _, _ := cluster.ValidateTimingConfig(req.LoopWait, req.RetryTimeout, req.TTL)
+	if !valid {
+		security.WriteJSONError(w, http.StatusBadRequest, "timing_invariant_violated", strings.Join(errs, "; "))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	updated, err := s.mgr.Supervisor().ApplyPatroniTiming(ctx, req.LoopWait, req.RetryTimeout, req.TTL)
+	if err != nil {
+		security.WriteJSONError(w, http.StatusBadGateway, "timing_apply_failed", security.SanitizeError(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
 func (s *Server) handleRecover(w http.ResponseWriter, r *http.Request) {
 	if s.orch.ActiveRunID() != "" {
 		security.WriteJSONError(w, http.StatusConflict, "run_in_progress", "Cannot recover while a test run is active")
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		_ = s.mgr.Recover(ctx)
-	}()
-	writeJSON(w, http.StatusAccepted, map[string]string{
+	code, errCode, msg := s.mgr.TryStartRecovery(context.Background())
+	if errCode != "" {
+		security.WriteJSONError(w, code, errCode, msg)
+		return
+	}
+	writeJSON(w, code, map[string]string{
 		"status":  "recovering",
-		"message": "Cluster recovery initiated",
+		"message": msg,
 	})
 }
 
@@ -256,20 +316,23 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
 		"openapi": "3.0.3",
 		"info": map[string]string{
 			"title":   "FailoverCheck API",
-			"version": "1.0.0",
+			"version": "2.0.0",
 		},
 		"paths": map[string]any{
 			"/health/live":                map[string]any{"get": map[string]string{"summary": "API process liveness"}},
-			"/api/v1/status":              map[string]any{"get": map[string]string{"summary": "Cluster readiness and resource status"}},
+			"/api/v1/status":              map[string]any{"get": map[string]string{"summary": "Cluster readiness, pool, timing, and resource status"}},
 			"/api/v1/scenarios":           map[string]any{"get": map[string]string{"summary": "Allowlisted failover scenarios"}},
 			"/api/v1/runs":                map[string]any{"get": map[string]string{"summary": "List boot-scoped runs"}, "post": map[string]string{"summary": "Start an allowlisted failover run"}},
-			"/api/v1/runs/{runId}":        map[string]any{"get": map[string]string{"summary": "Get run details"}},
-			"/api/v1/runs/{runId}/events": map[string]any{"get": map[string]string{"summary": "Get run event timeline"}},
+			"/api/v1/runs/{runId}":        map[string]any{"get": map[string]string{"summary": "Get run details, invariants, RTO/RPO, and operation traces"}},
+			"/api/v1/runs/{runId}/events": map[string]any{"get": map[string]string{"summary": "Get structured run event timeline"}},
 			"/api/v1/runs/{runId}/report": map[string]any{"get": map[string]string{"summary": "Download JSON/HTML/JUnit report"}},
 			"/api/v1/runs/{runId}/cancel": map[string]any{"post": map[string]string{"summary": "Cancel active run"}},
 			"/api/v1/metrics":             map[string]any{"get": map[string]string{"summary": "Aggregated boot metrics"}},
 			"/api/v1/cluster/topology":    map[string]any{"get": map[string]string{"summary": "Live PostgreSQL/Patroni/etcd/HAProxy/Toxiproxy topology"}},
-			"/api/v1/system/recover":      map[string]any{"post": map[string]string{"summary": "Trigger safe cluster recovery"}},
+			"/api/v1/timing":              map[string]any{"get": map[string]string{"summary": "Read live Patroni timing & invariant check"}},
+			"/api/v1/timing/recommend":    map[string]any{"post": map[string]string{"summary": "Measure DCS/node latency & recommend timing profiles"}},
+			"/api/v1/timing/apply":        map[string]any{"post": map[string]string{"summary": "Operator-authorized dynamic Patroni timing update"}},
+			"/api/v1/system/recover":      map[string]any{"post": map[string]string{"summary": "Operator-authorized single-flight cluster recovery"}},
 		},
 	}
 	writeJSON(w, http.StatusOK, spec)

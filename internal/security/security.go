@@ -2,6 +2,7 @@ package security
 
 import (
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"net"
@@ -59,7 +60,7 @@ func StrictCORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handl
 					w.Header().Set("Access-Control-Allow-Origin", origin)
 					w.Header().Set("Vary", "Origin")
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-					w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept")
+					w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization")
 					w.Header().Set("Access-Control-Max-Age", "300")
 				} else if r.Method == http.MethodOptions {
 					WriteJSONError(w, http.StatusForbidden, "origin_not_allowed", "Origin is not in the CORS allowlist")
@@ -99,25 +100,61 @@ func MaxBodyBytes(limit int64) func(http.Handler) http.Handler {
 	}
 }
 
+// RequireOperatorAuth protects administrative/maintenance endpoints (recover, timing apply).
+// If operatorToken is configured, a constant-time Bearer token match is always required.
+// If operatorToken is empty on Render (isProduction=true), maintenance mutations are disabled (401).
+func RequireOperatorAuth(operatorToken string, isProduction bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if operatorToken == "" {
+				if isProduction {
+					WriteJSONError(w, http.StatusUnauthorized, "operator_auth_required", "Operator authorization token is required for maintenance operations")
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+			auth := strings.TrimSpace(r.Header.Get("Authorization"))
+			const prefix = "Bearer "
+			if !strings.HasPrefix(auth, prefix) {
+				WriteJSONError(w, http.StatusUnauthorized, "operator_auth_required", "Missing Bearer operator token")
+				return
+			}
+			provided := strings.TrimSpace(strings.TrimPrefix(auth, prefix))
+			if len(provided) != len(operatorToken) || subtle.ConstantTimeCompare([]byte(provided), []byte(operatorToken)) != 1 {
+				WriteJSONError(w, http.StatusForbidden, "invalid_operator_token", "Invalid operator authorization token")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 type bucket struct {
 	tokens     float64
 	lastRefill time.Time
 }
 
 type IPRateLimiter struct {
-	mu         sync.Mutex
-	buckets    map[string]*bucket
-	ratePerSec float64
-	burst      float64
-	trustProxy bool
+	mu              sync.Mutex
+	buckets         map[string]*bucket
+	ratePerSec      float64
+	burst           float64
+	trustProxy      bool
+	trustCloudflare bool
 }
 
-func NewIPRateLimiter(ratePerMin int, burst int, trustProxy bool) *IPRateLimiter {
+func NewIPRateLimiter(ratePerMin int, burst int, trustProxy bool, trustCloudflare ...bool) *IPRateLimiter {
+	cf := false
+	if len(trustCloudflare) > 0 {
+		cf = trustCloudflare[0]
+	}
 	return &IPRateLimiter{
-		buckets:    make(map[string]*bucket),
-		ratePerSec: float64(ratePerMin) / 60.0,
-		burst:      float64(burst),
-		trustProxy: trustProxy,
+		buckets:         make(map[string]*bucket),
+		ratePerSec:      float64(ratePerMin) / 60.0,
+		burst:           float64(burst),
+		trustProxy:      trustProxy,
+		trustCloudflare: cf,
 	}
 }
 
@@ -157,24 +194,39 @@ func (l *IPRateLimiter) Allow(r *http.Request) bool {
 	return true
 }
 
-func (l *IPRateLimiter) hashedClientIP(r *http.Request) string {
-	ip := ""
+func (l *IPRateLimiter) ExtractClientIP(r *http.Request) string {
+	if l.trustCloudflare {
+		if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
+			if parsed := net.ParseIP(cfIP); parsed != nil {
+				return parsed.String()
+			}
+		}
+	}
 	if l.trustProxy {
-		// On Render, the edge proxy appends the verified client IP as the rightmost hop
-		// or sets True-Client-IP / CF-Connecting-IP when behind Cloudflare.
+		// Read rightmost valid IP from X-Forwarded-For (appended by the trusted edge proxy),
+		// ignoring any spoofed leftmost values or malformed entries.
 		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
 			parts := strings.Split(xff, ",")
-			ip = strings.TrimSpace(parts[len(parts)-1])
+			for i := len(parts) - 1; i >= 0; i-- {
+				candidate := strings.TrimSpace(parts[i])
+				if parsed := net.ParseIP(candidate); parsed != nil {
+					return parsed.String()
+				}
+			}
 		}
 	}
-	if ip == "" {
-		host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-		if err == nil {
-			ip = host
-		} else {
-			ip = strings.TrimSpace(r.RemoteAddr)
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil {
+		if parsed := net.ParseIP(host); parsed != nil {
+			return parsed.String()
 		}
+		return host
 	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func (l *IPRateLimiter) hashedClientIP(r *http.Request) string {
+	ip := l.ExtractClientIP(r)
 	sum := sha256.Sum256([]byte(ip))
 	return hex.EncodeToString(sum[:8])
 }
