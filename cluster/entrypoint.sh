@@ -17,8 +17,8 @@ export FC_PG_SUPER_DSN="postgres://postgres:${FC_SUPER_PASSWORD}@127.0.0.1:6432/
 # Clean ephemeral state on fresh container boot
 rm -rf /var/lib/etcd/* /var/lib/postgresql/data-a/* /var/lib/postgresql/data-b/* /run/service/*
 mkdir -p /var/lib/etcd /var/lib/postgresql/data-a /var/lib/postgresql/data-b /var/run/postgresql /etc/patroni /run/service
-chown -R postgres:postgres /var/lib/postgresql /var/run/postgresql /etc/patroni
-chmod 700 /var/lib/postgresql/data-a /var/lib/postgresql/data-b
+chown -R postgres:postgres /var/lib/etcd /var/lib/postgresql /var/run/postgresql /etc/patroni /run/service
+chmod 700 /var/lib/etcd /var/lib/postgresql/data-a /var/lib/postgresql/data-b
 
 for tmpl in patroni-a patroni-b; do
   sed -e "s/__APP_PASSWORD__/${FC_APP_PASSWORD}/g" \
@@ -56,7 +56,7 @@ touch /run/service/patroni-a/down
 cat > /run/service/patroni-a/run <<'EOF'
 #!/bin/sh
 export HOME=/var/lib/postgresql
-exec s6-setuidgid postgres /usr/bin/patroni /etc/patroni/patroni-a.yml
+exec /usr/bin/patroni /etc/patroni/patroni-a.yml
 EOF
 chmod +x /run/service/patroni-a/run
 
@@ -66,7 +66,7 @@ touch /run/service/patroni-b/down
 cat > /run/service/patroni-b/run <<'EOF'
 #!/bin/sh
 export HOME=/var/lib/postgresql
-exec s6-setuidgid postgres /usr/bin/patroni /etc/patroni/patroni-b.yml
+exec /usr/bin/patroni /etc/patroni/patroni-b.yml
 EOF
 chmod +x /run/service/patroni-b/run
 
@@ -94,4 +94,5 @@ exec /usr/local/bin/failovercheck
 EOF
 chmod +x /run/service/api/run
 
-exec /usr/bin/s6-svscan /run/service
+chown -R postgres:postgres /run/service
+exec s6-setuidgid postgres /usr/bin/s6-svscan /run/service

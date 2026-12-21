@@ -281,13 +281,16 @@ func (s *Supervisor) KillPrimaryProcessGroup(node string) error {
 	}
 
 	killed := 0
+	var lastKillErr error
 	for pid := range pidSet {
 		if err := syscall.Kill(pid, syscall.SIGKILL); err == nil {
 			killed++
+		} else {
+			lastKillErr = err
 		}
 	}
 	if killed == 0 {
-		return fmt.Errorf("no running processes found for %s", node)
+		return fmt.Errorf("no running processes killed for %s (candidates=%d, lastErr=%v)", node, len(pidSet), lastKillErr)
 	}
 	return nil
 }
