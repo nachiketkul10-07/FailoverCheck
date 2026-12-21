@@ -5,7 +5,7 @@
   LeaseExpiry, Promotion, Demotion, and Rejoin.
   Production request paths never execute TLC; this runs offline / in CI.
 *)
-EXTENDS Naturals
+EXTENDS Naturals, FiniteSets
 
 CONSTANTS Nodes \* e.g. {"pgA", "pgB"}
 
