@@ -46,6 +46,7 @@ cd frontend && npm install && npm run dev
 
 ## Public Deployment Links
 
-- **Frontend URL**: Pending external provider authorization
-- **Backend URL**: Pending external provider authorization
-- **GitHub Repository**: Pending repository creation
+- **Frontend URL (Cloudflare Pages Free)**: https://failovercheck.pages.dev
+- **Backend URL (Render Free Docker)**: https://failovercheck.onrender.com
+- **GitHub Repository**: https://github.com/nachiketkul10-07/FailoverCheck
+- **CI Workflow**: https://github.com/nachiketkul10-07/FailoverCheck/actions/runs/50819638647
