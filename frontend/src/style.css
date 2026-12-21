@@ -33,30 +33,35 @@
 .feature-card h3{font:600 15px Manrope;margin:10px 0 6px}
 .feature-card p{font-size:12px;line-height:1.6;color:var(--muted);margin:0}
 .accent-icon{color:var(--mint)}
-.topo-wrap{padding:18px 16px}
-.topo-row{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap}
-.topo-line{height:2px;flex:1;min-width:18px;background:var(--line)}
-.topo-line.active{background:var(--mint2)}
-.topo-split{display:flex;flex-direction:column;gap:48px;width:24px}
-.topo-branch{height:2px;background:var(--line)}
-.topo-branch.routed{background:var(--mint2)}
-.topo-nodes-col{display:flex;flex-direction:column;gap:10px;flex:1.4;min-width:220px}
-.topo-node{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface2)}
-.topo-node.primary{border-color:#2f6351}
-.topo-node.down{border-color:#683336}
-.topo-node.compact{flex:1;min-width:140px}
-.topo-node-text b{font-size:12px;display:inline-block}
-.topo-node-text small{display:block;font-size:10px;color:var(--muted);margin-top:2px}
-.topo-node-title{display:flex;align-items:center;gap:6px}
-.role-chip{font:9px 'DM Mono';padding:2px 5px;border-radius:4px;background:var(--surface);border:1px solid var(--line)}
-.role-chip.primary{color:var(--mint);border-color:#2f6351}
+.topo-wrap{padding:16px}
+.topo-tier-label{font:500 9px 'DM Mono';letter-spacing:1px;color:var(--muted);margin-bottom:8px}
+.topo-routing-row{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px}
+.topo-arrow{display:flex;align-items:center;gap:4px;color:var(--mint2)}
+.topo-arrow-line{width:24px;height:2px;background:var(--mint2);border-radius:2px}
+.topo-db-grid{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px}
+.topo-node{display:flex;align-items:center;gap:10px;padding:11px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface2);color:var(--text);min-width:0}
+.topo-node.is-primary{border-color:#2f6351;background:#182b26}
+.light .topo-node.is-primary{background:#eaf6f0}
+.topo-node.is-healthy{border-color:var(--line)}
+.topo-node.is-degraded{border-color:#51452f}
+.topo-node.is-down{border-color:#683336}
+.topo-node.compact{min-width:0}
+.topo-node-text{min-width:0}
+.topo-node-text b{font-size:12px;display:inline-block;color:var(--text)}
+.topo-node-text small{display:block;font-size:10px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.topo-node-title{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.role-chip{font:9px 'DM Mono';padding:2px 6px;border-radius:4px;background:var(--surface);border:1px solid var(--line);color:var(--muted)}
+.role-chip.is-primary{color:var(--mint);border-color:#2f6351}
+.light .role-chip.is-primary{color:#1c5f44}
 .topo-wal{display:flex;justify-content:center}
-.wal-pill{font:10px 'DM Mono';padding:4px 8px;border-radius:999px;background:var(--surface);border:1px solid var(--line);color:var(--muted)}
+.wal-pill{font:10px 'DM Mono';padding:5px 9px;border-radius:999px;background:var(--surface);border:1px solid var(--line);color:var(--muted);white-space:nowrap}
 .wal-pill.ok{color:var(--mint);border-color:#2f6351}
-.topo-dcs-bar{display:flex;gap:10px;margin-top:14px;padding-top:14px;border-top:1px solid var(--line);flex-wrap:wrap}
-.nodeicon.primary span,.nodeicon.healthy span{background:var(--mint2)}
-.nodeicon.degraded span{background:var(--amber)}
-.nodeicon.down span{background:var(--red)}
+.light .wal-pill.ok{color:#1c5f44}
+.topo-dcs-bar{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.nodeicon.is-primary span,.nodeicon.is-healthy span{background:var(--mint2)}
+.nodeicon.is-degraded span{background:var(--amber)}
+.nodeicon.is-down span{background:var(--red)}
+@media(max-width:900px){.topo-routing-row,.topo-db-grid,.topo-dcs-bar{grid-template-columns:1fr}.topo-arrow{justify-content:center;transform:rotate(90deg);margin:4px 0}}
 .table-scroll{overflow-x:auto}
 .data-table{width:100%;border-collapse:collapse;font-size:12px}
 .data-table th,.data-table td{padding:11px 14px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
