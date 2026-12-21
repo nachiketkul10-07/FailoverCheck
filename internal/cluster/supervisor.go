@@ -245,18 +245,35 @@ func (s *Supervisor) SuppressRestart(serviceName string) error {
 // 1. Suppresses s6 automatic restart (-o) so Patroni cannot immediately respawn.
 // 2. Sends SIGKILL to the Patroni agent and its managed PostgreSQL processes so the etcd leader lease expires.
 func (s *Supervisor) KillPrimaryProcessGroup(node string) error {
-	var svc, patroniPattern, pgPattern string
+	var svc, patroniPattern, pgPattern, postmasterPidFile string
 	switch node {
 	case "pg-a":
 		svc = "patroni-a"
 		patroniPattern = "/etc/patroni/patroni-a.yml"
 		pgPattern = "/var/lib/postgresql/data-a"
+		postmasterPidFile = "/var/lib/postgresql/data-a/postmaster.pid"
 	case "pg-b":
 		svc = "patroni-b"
 		patroniPattern = "/etc/patroni/patroni-b.yml"
 		pgPattern = "/var/lib/postgresql/data-b"
+		postmasterPidFile = "/var/lib/postgresql/data-b/postmaster.pid"
 	default:
 		return fmt.Errorf("invalid node: %s", node)
+	}
+
+	// Collect PIDs deterministically from s6-svstat and postmaster.pid before suppressing restart
+	pidSet := make(map[int]struct{})
+	if svPid, err := readS6ServicePID(svc); err == nil && svPid > 1 {
+		pidSet[svPid] = struct{}{}
+	}
+	if pgPid, err := readPostmasterPID(postmasterPidFile); err == nil && pgPid > 1 {
+		pidSet[pgPid] = struct{}{}
+	}
+	for _, pat := range []string{patroniPattern, pgPattern} {
+		pids, _ := findPIDsByCmdline(pat)
+		for _, pid := range pids {
+			pidSet[pid] = struct{}{}
+		}
 	}
 
 	if err := s.SuppressRestart(svc); err != nil {
@@ -264,18 +281,46 @@ func (s *Supervisor) KillPrimaryProcessGroup(node string) error {
 	}
 
 	killed := 0
-	for _, pat := range []string{patroniPattern, pgPattern} {
-		pids, _ := findPIDsByCmdline(pat)
-		for _, pid := range pids {
-			if err := syscall.Kill(pid, syscall.SIGKILL); err == nil {
-				killed++
-			}
+	for pid := range pidSet {
+		if err := syscall.Kill(pid, syscall.SIGKILL); err == nil {
+			killed++
 		}
 	}
 	if killed == 0 {
 		return fmt.Errorf("no running processes found for %s", node)
 	}
 	return nil
+}
+
+func readS6ServicePID(serviceName string) (int, error) {
+	out, err := exec.Command("s6-svstat", "/run/service/"+serviceName).Output()
+	if err != nil {
+		return 0, err
+	}
+	// Format: "up (pid 123) 45 seconds"
+	s := string(out)
+	idx := strings.Index(s, "(pid ")
+	if idx < 0 {
+		return 0, fmt.Errorf("unexpected s6-svstat output: %s", strings.TrimSpace(s))
+	}
+	rest := s[idx+5:]
+	end := strings.IndexByte(rest, ')')
+	if end < 0 {
+		return 0, fmt.Errorf("unexpected s6-svstat output: %s", strings.TrimSpace(s))
+	}
+	return strconv.Atoi(strings.TrimSpace(rest[:end]))
+}
+
+func readPostmasterPID(path string) (int, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	lines := strings.SplitN(string(b), "\n", 2)
+	if len(lines) == 0 {
+		return 0, fmt.Errorf("empty postmaster.pid")
+	}
+	return strconv.Atoi(strings.TrimSpace(lines[0]))
 }
 
 func findPIDsByCmdline(substr string) ([]int, error) {
