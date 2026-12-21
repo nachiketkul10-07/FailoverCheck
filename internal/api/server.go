@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"failovercheck/internal/cluster"
@@ -24,8 +25,10 @@ type Server struct {
 	cfg    config.Config
 	mgr    *cluster.Manager
 	orch   *runner.Orchestrator
-	logger *slog.Logger
-	router chi.Router
+	logger      *slog.Logger
+	router      chi.Router
+	lifecycleMu sync.Mutex
+	recovering  bool
 }
 
 func NewServer(cfg config.Config, mgr *cluster.Manager, orch *runner.Orchestrator, logger *slog.Logger) *Server {
@@ -131,7 +134,15 @@ func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
 		security.WriteJSONError(w, http.StatusBadRequest, "invalid_payload", "Malformed or disallowed JSON fields in request")
 		return
 	}
+	s.lifecycleMu.Lock()
+	if s.recovering {
+		s.lifecycleMu.Unlock()
+		security.WriteJSONError(w, http.StatusConflict, "cluster_recovering", "Cannot start a test while cluster recovery is in progress")
+		return
+	}
 	run, code, errCode, errMsg := s.orch.StartRun(req)
+	s.lifecycleMu.Unlock()
+
 	if errCode != "" {
 		security.WriteJSONError(w, code, errCode, errMsg)
 		return
@@ -236,14 +247,41 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRecover(w http.ResponseWriter, r *http.Request) {
+	s.lifecycleMu.Lock()
+	if s.recovering {
+		s.lifecycleMu.Unlock()
+		security.WriteJSONError(w, http.StatusConflict, "recovery_in_progress", "A cluster recovery operation is already in progress")
+		return
+	}
 	if s.orch.ActiveRunID() != "" {
+		s.lifecycleMu.Unlock()
 		security.WriteJSONError(w, http.StatusConflict, "run_in_progress", "Cannot recover while a test run is active")
 		return
 	}
+	state, _ := s.mgr.State()
+	if state != models.ClusterDegraded && state != models.ClusterBlocked {
+		s.lifecycleMu.Unlock()
+		security.WriteJSONError(w, http.StatusConflict, "recovery_not_required", "Recovery is only available when the cluster is degraded or blocked")
+		return
+	}
+
+	// Serialize recovery with run creation. The flag remains set for the full
+	// recovery operation so concurrent requests cannot start overlapping work.
+	s.recovering = true
+	s.lifecycleMu.Unlock()
+
 	go func() {
+		defer func() {
+			s.lifecycleMu.Lock()
+			s.recovering = false
+			s.lifecycleMu.Unlock()
+		}()
+
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		_ = s.mgr.Recover(ctx)
+		if err := s.mgr.Recover(ctx); err != nil {
+			s.logger.Error("cluster recovery failed", "error", security.SanitizeError(err))
+		}
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]string{
 		"status":  "recovering",
