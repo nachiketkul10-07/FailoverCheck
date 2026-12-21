@@ -160,11 +160,15 @@ func (l *IPRateLimiter) Allow(r *http.Request) bool {
 func (l *IPRateLimiter) hashedClientIP(r *http.Request) string {
 	ip := ""
 	if l.trustProxy {
-		// On Render, the edge proxy appends the verified client IP as the rightmost hop
-		// or sets True-Client-IP / CF-Connecting-IP when behind Cloudflare.
-		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			parts := strings.Split(xff, ",")
-			ip = strings.TrimSpace(parts[len(parts)-1])
+		// Render prepends the verified visitor IP to X-Forwarded-For. Do not
+		// use the rightmost entry: caller-supplied values may remain in the chain.
+		// Read all header values as one list and accept only the first valid IP.
+		forwarded := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
+		if forwarded != "" {
+			first := strings.TrimSpace(strings.Split(forwarded, ",")[0])
+			if parsed := net.ParseIP(first); parsed != nil {
+				ip = parsed.String()
+			}
 		}
 	}
 	if ip == "" {
