@@ -154,7 +154,7 @@ export function Shell({ status, isError, isLoading, children }: ShellProps) {
           </div>
 
           <a
-            href="https://github.com"
+            href="https://github.com/nachiketkul10-07/FailoverCheck"
             target="_blank"
             rel="noreferrer"
             title="Source repository"
