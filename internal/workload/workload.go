@@ -66,15 +66,16 @@ type Runner struct {
 	pool            *pgxpool.Pool
 	runID           string
 	mu              sync.Mutex
+	rtoMu           sync.Mutex
 	ops             []OpRecord
 	seqGen          atomic.Int64
 	inFlight        atomic.Int64
 	paused          atomic.Bool
 	currentPhase    atomic.Value
 	faultAt         atomic.Pointer[time.Time]
-	recoveryStartAt atomic.Pointer[time.Time]
+	recoveryStartAt *time.Time
 	firstFailureAt  atomic.Pointer[time.Time]
-	firstAfterFault atomic.Pointer[time.Time]
+	firstAfterFault *time.Time
 }
 
 func NewRunner(pool *pgxpool.Pool, runID string) *Runner {
@@ -106,11 +107,31 @@ func (r *Runner) MarkFaultInjected(t time.Time) {
 	r.faultAt.Store(&t)
 }
 
-// MarkRecoveryWindowStart marks when service recovery begins (after fault/isolation
-// has taken effect and restoration/promotion has started), preventing pre-recovery
-// writes from counting as post-recovery RTO.
+// MarkRecoveryWindowStart marks when service recovery begins (only after fault/isolation
+// has taken effect and cluster/HAProxy/writer recovery is verified), resetting any
+// prior post-recovery timestamp so pre-recovery writes cannot count toward RTO.
 func (r *Runner) MarkRecoveryWindowStart(t time.Time) {
-	r.recoveryStartAt.Store(&t)
+	r.rtoMu.Lock()
+	ts := t
+	r.recoveryStartAt = &ts
+	r.firstAfterFault = nil
+	r.rtoMu.Unlock()
+}
+
+func (r *Runner) recordWriteTiming(invokedAt, completedAt time.Time, succeeded bool) {
+	if succeeded {
+		r.rtoMu.Lock()
+		if r.recoveryStartAt != nil && !invokedAt.Before(*r.recoveryStartAt) && r.firstAfterFault == nil {
+			ts := completedAt
+			r.firstAfterFault = &ts
+		}
+		r.rtoMu.Unlock()
+		return
+	}
+	if f := r.faultAt.Load(); f != nil && completedAt.After(*f) {
+		ts := completedAt
+		r.firstFailureAt.CompareAndSwap(nil, &ts)
+	}
 }
 
 func (r *Runner) Run(ctx context.Context, concurrency int) {
@@ -189,17 +210,9 @@ func (r *Runner) execOne(ctx context.Context, workerID int) {
 
 	if err == nil {
 		rec.Succeeded = true
-		win := r.recoveryStartAt.Load()
-		if win == nil {
-			win = r.faultAt.Load()
-		}
-		if win != nil && invokedAt.After(*win) {
-			r.firstAfterFault.CompareAndSwap(nil, &completedAt)
-		}
+		r.recordWriteTiming(invokedAt, completedAt, true)
 	} else {
-		if f := r.faultAt.Load(); f != nil && completedAt.After(*f) {
-			r.firstFailureAt.CompareAndSwap(nil, &completedAt)
-		}
+		r.recordWriteTiming(invokedAt, completedAt, false)
 		msg := strings.ToLower(err.Error())
 		if strings.Contains(msg, "connection refused") {
 			rec.Uncertain = false
@@ -225,7 +238,12 @@ func (r *Runner) ReconcileAndTestDuplicates(ctx context.Context) Result {
 	var res Result
 	res.TotalRequests = len(opsCopy)
 	res.FirstFailureAfterAt = r.firstFailureAt.Load()
-	res.FirstRecoveryWriteAt = r.firstAfterFault.Load()
+	r.rtoMu.Lock()
+	if r.firstAfterFault != nil {
+		ts := *r.firstAfterFault
+		res.FirstRecoveryWriteAt = &ts
+	}
+	r.rtoMu.Unlock()
 	res.Traces = make([]models.OperationTrace, 0, len(opsCopy))
 
 	latencies := make([]float64, 0, len(opsCopy))

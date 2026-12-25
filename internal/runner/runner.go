@@ -406,26 +406,7 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 	demotedTested := (demoteErr == nil)
 
 	res := wl.ReconcileAndTestDuplicates(ctx)
-
-	var firstWriteMs int64
-	if res.FirstRecoveryWriteAt != nil && !st.faultAt.IsZero() {
-		firstWriteMs = res.FirstRecoveryWriteAt.Sub(st.faultAt).Milliseconds()
-		if firstWriteMs < 0 {
-			firstWriteMs = 0
-		}
-	} else {
-		firstWriteMs = firstReadMs
-	}
-
-	detectionMs := st.detectionMs
-	if detectionMs == 0 && res.FirstFailureAfterAt != nil && !st.faultAt.IsZero() {
-		detectionMs = res.FirstFailureAfterAt.Sub(st.faultAt).Milliseconds()
-	}
-
-	availPct := 100.0
-	if res.TotalRequests > 0 {
-		availPct = float64(res.ConfirmedWrites) / float64(res.TotalRequests) * 100.0
-	}
+	firstWriteMs, rtoBreakdown := computeRTOBreakdown(st, res, firstReadMs, time.Now().UTC())
 
 	consistency := verify.CheckKeyedRegisterHistory(res.Traces)
 
@@ -455,19 +436,7 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 	} else {
 		run.CleanupStatus = "degraded"
 	}
-	run.RTO = &models.RTOBreakdown{
-		FailureDetectedMs: detectionMs,
-		ElectionMs:        st.electionMs,
-		PromotionMs:       st.promotionMs,
-		HAProxyRecoveryMs: st.haproxyMs,
-		FirstSQLReadMs:    firstReadMs,
-		FirstSQLWriteMs:   firstWriteMs,
-		PoolRecoveryMs:    firstWriteMs,
-		RejoinMs:          st.rejoinMs,
-		TotalRTOMs:        firstWriteMs,
-		AvailabilityPct:   availPct,
-		MeasurementWindow: fmt.Sprintf("%s to %s", st.faultAt.Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339)),
-	}
+	run.RTO = rtoBreakdown
 	run.RPO = &models.RPOAnalysis{
 		ReplicationMode:             "asynchronous WAL streaming",
 		AcknowledgedWritesLost:      res.AcknowledgedLost,
@@ -521,7 +490,11 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 	})
 	o.mu.Unlock()
 
-	o.emit(run, models.RunCompleted, "run_completed", "orchestrator", "", fmt.Sprintf("Scenario %s completed; RTO=%dms, availability=%.1f%%, invariants=%d/8", sc.Code, firstWriteMs, availPct, countPassed(run.Invariants)), nil)
+	rtoLabel := fmt.Sprintf("%dms", firstWriteMs)
+	if rtoBreakdown.RTOStatus != "measured" {
+		rtoLabel = rtoBreakdown.RTOStatus
+	}
+	o.emit(run, models.RunCompleted, "run_completed", "orchestrator", "", fmt.Sprintf("Scenario %s completed; RTO=%s, availability=%.1f%%, invariants=%d/8", sc.Code, rtoLabel, rtoBreakdown.AvailabilityPct, countPassed(run.Invariants)), nil)
 }
 
 func countPassed(invs []models.SafetyInvariantResult) int {
@@ -601,6 +574,7 @@ func (o *Orchestrator) runPrimaryCrash(ctx context.Context, run *models.TestRun,
 		var r bool
 		if err := pool.QueryRow(ctx, "SELECT inet_server_port(), pg_is_in_recovery()").Scan(&p, &r); err == nil && !r {
 			st.firstReadMs = time.Since(st.faultAt).Milliseconds()
+			wl.MarkRecoveryWindowStart(time.Now().UTC())
 		}
 	}
 
@@ -688,13 +662,12 @@ func (o *Orchestrator) runPlannedSwitchover(ctx context.Context, run *models.Tes
 	}
 	o.emit(run, models.RunFaultInjection, "drain_completed", "haproxy", origLeader, fmt.Sprintf("Drained new writes on %s (initial_scur=%d -> final_scur=%d, drained=%v)", origLeader, beforeStat.ActiveConns, finalScur, drained), nil)
 
+	st.faultAt = time.Now().UTC()
+	wl.MarkFaultInjected(st.faultAt)
 	if err := sup.TriggerSwitchover(ctx, origLeader, origReplica); err != nil {
 		wl.ResumeWrites()
 		return st, err
 	}
-	st.faultAt = time.Now().UTC()
-	wl.MarkFaultInjected(st.faultAt)
-	wl.ResumeWrites()
 	o.emit(run, models.RunFaultInjection, "switchover_triggered", "patroni", origLeader, fmt.Sprintf("Triggered planned Patroni switchover %s -> %s", origLeader, origReplica), nil)
 
 	o.setState(run, models.RunPromotion)
@@ -706,17 +679,58 @@ func (o *Orchestrator) runPlannedSwitchover(ctx context.Context, run *models.Tes
 		if err == nil && newLeader == origReplica && topo.Replication.Healthy {
 			st.electionMs = time.Since(st.faultAt).Milliseconds()
 			st.promotionMs = st.electionMs
-			st.haproxyMs = st.electionMs
+
+			// Verify HAProxy writer routing switched to origReplica and SQL writer endpoint is reachable
+			haVerified := false
+			haDeadline := time.Now().Add(10 * time.Second)
+			for time.Now().Before(haDeadline) {
+				if stats, err := sup.QueryHAProxyPrimaryStats(ctx); err == nil {
+					if stats[origReplica].Status == "UP" && stats[origLeader].Status != "UP" {
+						st.haproxyMs = time.Since(st.faultAt).Milliseconds()
+						haVerified = true
+						break
+					}
+				}
+				sleepCtx(ctx, 200*time.Millisecond)
+			}
+			if !haVerified {
+				wl.ResumeWrites()
+				return st, fmt.Errorf("HAProxy writer routing did not switch to %s after switchover", origReplica)
+			}
+
+			sqlReady := false
+			if pool := o.mgr.Pool(); pool != nil {
+				pool.Reset()
+				sqlDeadline := time.Now().Add(10 * time.Second)
+				for time.Now().Before(sqlDeadline) {
+					var p int
+					var inRec bool
+					if err := pool.QueryRow(ctx, "SELECT inet_server_port(), pg_is_in_recovery()").Scan(&p, &inRec); err == nil && !inRec {
+						st.firstReadMs = time.Since(st.faultAt).Milliseconds()
+						sqlReady = true
+						break
+					}
+					sleepCtx(ctx, 200*time.Millisecond)
+				}
+			}
+			if !sqlReady {
+				wl.ResumeWrites()
+				return st, fmt.Errorf("SQL writer connectivity to %s not verified after switchover", origReplica)
+			}
+
+			wl.MarkRecoveryWindowStart(time.Now().UTC())
+			wl.ResumeWrites()
 			st.leaseOrFenced = true
 			o.mu.Lock()
 			run.PromotedLeader = origReplica
 			run.ElectionDurationMs = st.electionMs
 			o.mu.Unlock()
-			o.emit(run, models.RunPromotion, "switchover_completed", "patroni", origReplica, fmt.Sprintf("Switched primary to %s in %dms with streaming replica %s", origReplica, st.promotionMs, origLeader), nil)
+			o.emit(run, models.RunPromotion, "switchover_completed", "patroni", origReplica, fmt.Sprintf("Switched primary to %s in %dms with streaming replica %s (HAProxy & SQL verified)", origReplica, st.promotionMs, origLeader), nil)
 			return st, nil
 		}
 		sleepCtx(ctx, 300*time.Millisecond)
 	}
+	wl.ResumeWrites()
 	return st, fmt.Errorf("planned switchover to %s did not complete within 25s", origReplica)
 }
 
@@ -828,9 +842,7 @@ func (o *Orchestrator) runDCSIsolation(ctx context.Context, run *models.TestRun,
 	if err := sup.EnableDCSProxy(ctx); err != nil {
 		return st, err
 	}
-	restoreAt := time.Now().UTC()
-	wl.MarkRecoveryWindowStart(restoreAt)
-	o.emit(run, models.RunRoutingVerification, "dcs_restored", "toxiproxy-dcs", origLeader, "Restored Toxiproxy DCS proxy (:12379); waiting for cluster recovery", nil)
+	o.emit(run, models.RunRoutingVerification, "dcs_restored", "toxiproxy-dcs", origLeader, "Restored Toxiproxy DCS proxy (:12379); waiting for cluster and writer recovery", nil)
 
 	deadline := time.Now().Add(25 * time.Second)
 	for time.Now().Before(deadline) {
@@ -838,15 +850,25 @@ func (o *Orchestrator) runDCSIsolation(ctx context.Context, run *models.TestRun,
 		if leader, _, err := identifyRoles(topo); err == nil && topo.Replication.Healthy {
 			st.electionMs = time.Since(st.faultAt).Milliseconds()
 			st.haproxyMs = st.electionMs
-			o.mu.Lock()
-			run.PromotedLeader = leader
-			run.ElectionDurationMs = st.electionMs
-			o.mu.Unlock()
-			return st, nil
+
+			// Verify writer SQL endpoint is writable (!pg_is_in_recovery()) before starting RTO recovery window
+			if pool := o.mgr.Pool(); pool != nil {
+				var p int
+				var inRec bool
+				if err := pool.QueryRow(ctx, "SELECT inet_server_port(), pg_is_in_recovery()").Scan(&p, &inRec); err == nil && !inRec {
+					st.firstReadMs = time.Since(st.faultAt).Milliseconds()
+					wl.MarkRecoveryWindowStart(time.Now().UTC())
+					o.mu.Lock()
+					run.PromotedLeader = leader
+					run.ElectionDurationMs = st.electionMs
+					o.mu.Unlock()
+					return st, nil
+				}
+			}
 		}
 		sleepCtx(ctx, 500*time.Millisecond)
 	}
-	return st, fmt.Errorf("cluster did not recover within 25s after DCS restoration")
+	return st, fmt.Errorf("cluster and writer endpoint did not recover within 25s after DCS restoration")
 }
 
 func identifyRoles(topo models.ClusterTopology) (leader string, replica string, err error) {
@@ -948,5 +970,57 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 		return false
 	case <-t.C:
 		return true
+	}
+}
+
+// computeRTOBreakdown computes independent read/write recovery timings without
+// substituting unrelated durations when post-recovery write evidence is unavailable.
+func computeRTOBreakdown(st stageTimings, res workload.Result, firstReadMs int64, now time.Time) (int64, *models.RTOBreakdown) {
+	readStatus := "unavailable"
+	if firstReadMs > 0 {
+		readStatus = "measured"
+	} else {
+		firstReadMs = 0
+	}
+
+	var firstWriteMs int64
+	writeStatus := "unavailable"
+	rtoStatus := "unavailable_no_post_recovery_write"
+	if st.faultAt.IsZero() {
+		rtoStatus = "unavailable_no_fault_timestamp"
+	} else if res.FirstRecoveryWriteAt != nil {
+		firstWriteMs = res.FirstRecoveryWriteAt.Sub(st.faultAt).Milliseconds()
+		if firstWriteMs < 0 {
+			firstWriteMs = 0
+		}
+		writeStatus = "measured"
+		rtoStatus = "measured"
+	}
+
+	detectionMs := st.detectionMs
+	if detectionMs == 0 && res.FirstFailureAfterAt != nil && !st.faultAt.IsZero() {
+		detectionMs = res.FirstFailureAfterAt.Sub(st.faultAt).Milliseconds()
+	}
+
+	availPct := 100.0
+	if res.TotalRequests > 0 {
+		availPct = float64(res.ConfirmedWrites) / float64(res.TotalRequests) * 100.0
+	}
+
+	return firstWriteMs, &models.RTOBreakdown{
+		FailureDetectedMs:   detectionMs,
+		ElectionMs:          st.electionMs,
+		PromotionMs:         st.promotionMs,
+		HAProxyRecoveryMs:   st.haproxyMs,
+		FirstSQLReadMs:      firstReadMs,
+		FirstSQLReadStatus:  readStatus,
+		FirstSQLWriteMs:     firstWriteMs,
+		FirstSQLWriteStatus: writeStatus,
+		PoolRecoveryMs:      firstWriteMs,
+		RejoinMs:            st.rejoinMs,
+		TotalRTOMs:          firstWriteMs,
+		RTOStatus:           rtoStatus,
+		AvailabilityPct:     availPct,
+		MeasurementWindow:   fmt.Sprintf("%s to %s", st.faultAt.Format(time.RFC3339), now.UTC().Format(time.RFC3339)),
 	}
 }

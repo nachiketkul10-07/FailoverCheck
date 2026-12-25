@@ -113,6 +113,11 @@ jobs:
                 assert any(e["type"] == "self_fencing_observed" for e in doc["events"]), "FC-07 missing self_fencing_observed"
             chk = doc.get("checksum_sha256", "")
             assert len(chk) == 64, "missing sha256 checksum"
+            rto_info = doc.get("rto") or {}
+            rto_status = rto_info.get("rto_status")
+            fread = rto_info.get("first_sql_read_ms", 0)
+            assert rto_status == "measured", f"{scen}: rto_status={rto_status}"
+            assert rto > 0 and rto >= fread, f"{scen}: rto={rto}ms < first_sql_read_ms={fread}"
             print(f"VERIFIED {scen}: 8/8 invariants, consistency=true, reader_25006=true, rto={rto}ms")
             ' "$SCEN" "/tmp/$RUN_ID.json"
             go run ./cmd/fc-verify "/tmp/$RUN_ID.json"
