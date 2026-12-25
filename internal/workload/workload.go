@@ -2,10 +2,13 @@ package workload
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,48 +22,116 @@ import (
 
 type OpRecord struct {
 	OperationID string
+	ClientID    string
 	Seq         int
+	Phase       models.RunState
+	Payload     string
+	PayloadHash string
+	InvokedAt   time.Time
+	CompletedAt time.Time
 	Succeeded   bool
 	Uncertain   bool
 	LatencyMs   float64
 	ServedPort  int
-	Timestamp   time.Time
 }
 
 type Result struct {
 	TotalRequests         int
 	FailedRequests        int
+	DefinitelyFailed      int
 	ConfirmedWrites       int
 	UncertainOutcomes     int
 	UncertainCommitted    int
 	UncertainRolledBack   int
 	DuplicateBlockedCount int
+	PayloadMismatchCount  int
+	ReconciliationFailed  int
+	AcknowledgedLost      int
+	AcknowledgedRecovered int
 	P50LatencyMs          float64
 	P95LatencyMs          float64
 	P99LatencyMs          float64
+	FirstFailureAfterAt   *time.Time
 	FirstRecoveryWriteAt  *time.Time
 	LastPortSeen          int
+	Traces                []models.OperationTrace
 }
+
+var (
+	ErrDuplicateOperation = errors.New("duplicate operation_id with identical payload rejected (23505)")
+	ErrPayloadMismatch    = errors.New("reused operation_id with different payload_hash rejected")
+)
 
 type Runner struct {
 	pool            *pgxpool.Pool
 	runID           string
 	mu              sync.Mutex
+	rtoMu           sync.Mutex
 	ops             []OpRecord
 	seqGen          atomic.Int64
+	inFlight        atomic.Int64
+	paused          atomic.Bool
+	currentPhase    atomic.Value
 	faultAt         atomic.Pointer[time.Time]
-	firstAfterFault atomic.Pointer[time.Time]
+	recoveryStartAt *time.Time
+	firstFailureAt  atomic.Pointer[time.Time]
+	firstAfterFault *time.Time
 }
 
 func NewRunner(pool *pgxpool.Pool, runID string) *Runner {
-	return &Runner{
+	r := &Runner{
 		pool:  pool,
 		runID: runID,
 	}
+	r.currentPhase.Store(models.RunBaseline)
+	return r
+}
+
+func (r *Runner) SetPhase(phase models.RunState) {
+	r.currentPhase.Store(phase)
+}
+
+func (r *Runner) PauseWrites() {
+	r.paused.Store(true)
+}
+
+func (r *Runner) ResumeWrites() {
+	r.paused.Store(false)
+}
+
+func (r *Runner) InFlight() int64 {
+	return r.inFlight.Load()
 }
 
 func (r *Runner) MarkFaultInjected(t time.Time) {
 	r.faultAt.Store(&t)
+}
+
+// MarkRecoveryWindowStart marks when service recovery begins (only after fault/isolation
+// has taken effect and cluster/HAProxy/writer recovery is verified), resetting any
+// prior post-recovery timestamp so pre-recovery writes cannot count toward RTO.
+func (r *Runner) MarkRecoveryWindowStart(t time.Time) {
+	r.rtoMu.Lock()
+	ts := t
+	r.recoveryStartAt = &ts
+	r.firstAfterFault = nil
+	r.rtoMu.Unlock()
+}
+
+func (r *Runner) recordWriteTiming(invokedAt, completedAt time.Time, succeeded bool) {
+	if succeeded {
+		r.rtoMu.Lock()
+		if r.recoveryStartAt != nil && !invokedAt.Before(*r.recoveryStartAt) && r.firstAfterFault == nil {
+			ts := completedAt
+			r.firstAfterFault = &ts
+		}
+		r.rtoMu.Unlock()
+		return
+	}
+	if f := r.faultAt.Load(); f != nil && completedAt.After(*f) {
+		ts := completedAt
+		r.firstFailureAt.CompareAndSwap(nil, &ts)
+	}
 }
 
 func (r *Runner) Run(ctx context.Context, concurrency int) {
@@ -82,7 +153,9 @@ func (r *Runner) Run(ctx context.Context, concurrency int) {
 					return
 				default:
 				}
-				r.execOne(ctx, workerID)
+				if !r.paused.Load() {
+					r.execOne(ctx, workerID)
+				}
 				select {
 				case <-ctx.Done():
 					return
@@ -94,37 +167,58 @@ func (r *Runner) Run(ctx context.Context, concurrency int) {
 	wg.Wait()
 }
 
+func hashPayload(p string) string {
+	sum := sha256.Sum256([]byte(p))
+	return hex.EncodeToString(sum[:16])
+}
+
 func (r *Runner) execOne(ctx context.Context, workerID int) {
+	r.inFlight.Add(1)
+	defer r.inFlight.Add(-1)
 	opID := uuid.NewString()
+	clientID := fmt.Sprintf("worker-%d", workerID)
 	seq := int(r.seqGen.Add(1))
+	payload := fmt.Sprintf("worker-%d-seq-%d", workerID, seq)
+	pHash := hashPayload(payload)
+	phase, _ := r.currentPhase.Load().(models.RunState)
+
 	opCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	start := time.Now()
+	invokedAt := time.Now().UTC()
 	var port int
 	err := r.pool.QueryRow(opCtx, `
-		INSERT INTO fc_workload_ops (operation_id, run_id, seq, payload, served_by_port)
-		VALUES ($1, $2, $3, $4, inet_server_port())
+		INSERT INTO fc_workload_ops (operation_id, run_id, client_id, seq, payload_hash, payload, phase, served_by_port)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, inet_server_port())
 		RETURNING served_by_port
-	`, opID, r.runID, seq, fmt.Sprintf("worker-%d-seq-%d", workerID, seq)).Scan(&port)
-	latMs := float64(time.Since(start).Microseconds()) / 1000.0
+	`, opID, r.runID, clientID, seq, pHash, payload, string(phase)).Scan(&port)
+	completedAt := time.Now().UTC()
+	latMs := float64(completedAt.Sub(invokedAt).Microseconds()) / 1000.0
 
 	rec := OpRecord{
 		OperationID: opID,
+		ClientID:    clientID,
 		Seq:         seq,
+		Phase:       phase,
+		Payload:     payload,
+		PayloadHash: pHash,
+		InvokedAt:   invokedAt,
+		CompletedAt: completedAt,
 		LatencyMs:   latMs,
 		ServedPort:  port,
-		Timestamp:   time.Now(),
 	}
 
 	if err == nil {
 		rec.Succeeded = true
-		if f := r.faultAt.Load(); f != nil && rec.Timestamp.After(*f) {
-			r.firstAfterFault.CompareAndSwap(nil, &rec.Timestamp)
-		}
+		r.recordWriteTiming(invokedAt, completedAt, true)
 	} else {
-		// If the error was a timeout or connection drop after sending SQL, outcome is uncertain.
-		rec.Uncertain = true
+		r.recordWriteTiming(invokedAt, completedAt, false)
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "connection refused") {
+			rec.Uncertain = false
+		} else {
+			rec.Uncertain = true
+		}
 	}
 
 	r.mu.Lock()
@@ -132,8 +226,9 @@ func (r *Runner) execOne(ctx context.Context, workerID int) {
 	r.mu.Unlock()
 }
 
-// ReconcileAndTestDuplicates queries the recovered primary to determine whether
-// uncertain operations committed, and verifies unique-constraint duplicate prevention.
+// ReconcileAndTestDuplicates reconciles every uncertain and confirmed write against
+// the recovered primary, retries absent uncertain writes idempotently with the same
+// operation_id, and tests both duplicate-key (23505) and payload-mismatch rejection in DB.
 func (r *Runner) ReconcileAndTestDuplicates(ctx context.Context) Result {
 	r.mu.Lock()
 	opsCopy := make([]OpRecord, len(r.ops))
@@ -142,47 +237,137 @@ func (r *Runner) ReconcileAndTestDuplicates(ctx context.Context) Result {
 
 	var res Result
 	res.TotalRequests = len(opsCopy)
-	res.FirstRecoveryWriteAt = r.firstAfterFault.Load()
+	res.FirstFailureAfterAt = r.firstFailureAt.Load()
+	r.rtoMu.Lock()
+	if r.firstAfterFault != nil {
+		ts := *r.firstAfterFault
+		res.FirstRecoveryWriteAt = &ts
+	}
+	r.rtoMu.Unlock()
+	res.Traces = make([]models.OperationTrace, 0, len(opsCopy))
 
 	latencies := make([]float64, 0, len(opsCopy))
-	var sampleConfirmedID string
+	var sampleConfirmed OpRecord
+	retriedAbsentCount := 0
 
 	for _, op := range opsCopy {
 		latencies = append(latencies, op.LatencyMs)
+		trace := models.OperationTrace{
+			OperationID:    op.OperationID,
+			ClientID:       op.ClientID,
+			Sequence:       op.Seq,
+			Phase:          op.Phase,
+			PayloadHash:    op.PayloadHash,
+			RequestedValue: op.Payload,
+			InvokedAt:      op.InvokedAt,
+			CompletedAt:    op.CompletedAt,
+			ServedPort:     op.ServedPort,
+			LatencyMs:      op.LatencyMs,
+		}
+
 		if op.Succeeded {
 			res.ConfirmedWrites++
 			res.LastPortSeen = op.ServedPort
-			if sampleConfirmedID == "" {
-				sampleConfirmedID = op.OperationID
+			if sampleConfirmed.OperationID == "" {
+				sampleConfirmed = op
 			}
-			continue
-		}
-		res.FailedRequests++
-		if op.Uncertain {
-			res.UncertainOutcomes++
-			var found int
+			trace.OriginalOutcome = "confirmed_committed"
+
+			var foundHash string
 			qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			err := r.pool.QueryRow(qCtx, "SELECT 1 FROM fc_workload_ops WHERE operation_id = $1", op.OperationID).Scan(&found)
+			err := r.pool.QueryRow(qCtx, "SELECT payload_hash FROM fc_workload_ops WHERE operation_id = $1", op.OperationID).Scan(&foundHash)
 			cancel()
-			if err == nil && found == 1 {
-				res.UncertainCommitted++
+			if err == nil && foundHash == op.PayloadHash {
+				res.AcknowledgedRecovered++
+				trace.FinalDBPresent = true
+				trace.ReconciledOutcome = "confirmed_committed"
 			} else {
-				res.UncertainRolledBack++
+				res.AcknowledgedLost++
+				trace.FinalDBPresent = false
+				trace.ReconciledOutcome = "reconciliation_failed"
+				res.ReconciliationFailed++
+			}
+		} else {
+			res.FailedRequests++
+			if !op.Uncertain {
+				res.DefinitelyFailed++
+				trace.OriginalOutcome = "definitely_failed"
+				trace.ReconciledOutcome = "reconciled_not_committed"
+				trace.FinalDBPresent = false
+			} else {
+				res.UncertainOutcomes++
+				trace.OriginalOutcome = "uncertain"
+				now := time.Now().UTC()
+				trace.ReconcileQueryAt = &now
+
+				var foundHash string
+				qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				err := r.pool.QueryRow(qCtx, "SELECT payload_hash FROM fc_workload_ops WHERE operation_id = $1", op.OperationID).Scan(&foundHash)
+				cancel()
+				if err == nil && foundHash == op.PayloadHash {
+					res.UncertainCommitted++
+					trace.FinalDBPresent = true
+					trace.ReconciledOutcome = "reconciled_committed"
+				} else {
+					res.UncertainRolledBack++
+					trace.FinalDBPresent = false
+					trace.ReconciledOutcome = "reconciled_not_committed"
+
+					// Idempotent retry using the exact same operation_id (bounded to first 3 absent ops)
+					if retriedAbsentCount < 3 {
+						retriedAbsentCount++
+						retryCtx, rCancel := context.WithTimeout(ctx, 2*time.Second)
+						_, rErr := r.pool.Exec(retryCtx, `
+							INSERT INTO fc_workload_ops (operation_id, run_id, client_id, seq, payload_hash, payload, phase, served_by_port)
+							VALUES ($1, $2, $3, $4, $5, $6, 'reconcile_retry', inet_server_port())
+						`, op.OperationID, r.runID, op.ClientID, op.Seq, op.PayloadHash, op.Payload)
+						rCancel()
+						if rErr == nil {
+							trace.FinalDBPresent = true
+							trace.ReconciledOutcome = "reconciled_retried_committed"
+						} else {
+							var pgErr *pgconn.PgError
+							if errors.As(rErr, &pgErr) && pgErr.Code == "23505" {
+								trace.FinalDBPresent = true
+								trace.DuplicatePrevented = true
+								res.DuplicateBlockedCount++
+							}
+						}
+					}
+				}
 			}
 		}
+
+		res.Traces = append(res.Traces, trace)
 	}
 
-	// Test duplicate prevention with an already-committed operation_id
-	if sampleConfirmedID != "" {
+	// Test duplicate prevention & payload-mismatch validation via application-level idempotent helper
+	if sampleConfirmed.OperationID != "" {
 		dupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		_, err := r.pool.Exec(dupCtx, `
-			INSERT INTO fc_workload_ops (operation_id, run_id, seq, payload, served_by_port)
-			VALUES ($1, $2, 0, 'duplicate-check', inet_server_port())
-		`, sampleConfirmedID, r.runID)
+		errIdent := ExecIdempotentWrite(dupCtx, r.pool, sampleConfirmed.OperationID, r.runID, sampleConfirmed.ClientID, 0, sampleConfirmed.Payload, "cleanup")
 		cancel()
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if errors.Is(errIdent, ErrDuplicateOperation) {
 			res.DuplicateBlockedCount++
+			for i := range res.Traces {
+				if res.Traces[i].OperationID == sampleConfirmed.OperationID {
+					res.Traces[i].DuplicatePrevented = true
+					break
+				}
+			}
+		}
+
+		mismatchPayload := sampleConfirmed.Payload + "-mutated"
+		mCtx, mCancel := context.WithTimeout(ctx, 2*time.Second)
+		errMismatch := ExecIdempotentWrite(mCtx, r.pool, sampleConfirmed.OperationID, r.runID, sampleConfirmed.ClientID, 0, mismatchPayload, "mismatch_test")
+		mCancel()
+		if errors.Is(errMismatch, ErrPayloadMismatch) {
+			res.PayloadMismatchCount++
+			for i := range res.Traces {
+				if res.Traces[i].OperationID == sampleConfirmed.OperationID {
+					res.Traces[i].PayloadMismatchRejected = true
+					break
+				}
+			}
 		}
 	}
 
@@ -192,15 +377,47 @@ func (r *Runner) ReconcileAndTestDuplicates(ctx context.Context) Result {
 	return res
 }
 
+// ExecIdempotentWrite inserts an operation and, on 23505 conflict, distinguishes
+// an identical-payload duplicate retry from a payload-mismatch reuse.
+func ExecIdempotentWrite(ctx context.Context, pool *pgxpool.Pool, opID, runID, clientID string, seq int, payload, phase string) error {
+	pHash := hashPayload(payload)
+	_, err := pool.Exec(ctx, `
+		INSERT INTO fc_workload_ops (operation_id, run_id, client_id, seq, payload_hash, payload, phase, served_by_port)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, inet_server_port())
+	`, opID, runID, clientID, seq, pHash, payload, phase)
+	if err == nil {
+		return nil
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		return err
+	}
+	var storedHash string
+	if qErr := pool.QueryRow(ctx, "SELECT payload_hash FROM fc_workload_ops WHERE operation_id = $1", opID).Scan(&storedHash); qErr != nil {
+		return qErr
+	}
+	return ClassifyConflict(pHash, storedHash)
+}
+
+func ClassifyConflict(newHash, storedHash string) error {
+	if newHash == storedHash {
+		return ErrDuplicateOperation
+	}
+	return ErrPayloadMismatch
+}
+
 func (r *Runner) ToTransactionSummary(res Result) models.TransactionSummary {
 	return models.TransactionSummary{
 		AttemptedWrites:       res.TotalRequests,
 		ConfirmedWrites:       res.ConfirmedWrites,
+		DefinitelyFailed:      res.DefinitelyFailed,
 		FailedClientWrites:    res.FailedRequests,
 		UncertainOutcomes:     res.UncertainOutcomes,
 		UncertainCommitted:    res.UncertainCommitted,
 		UncertainRolledBack:   res.UncertainRolledBack,
 		DuplicateBlockedCount: res.DuplicateBlockedCount,
+		PayloadMismatchCount:  res.PayloadMismatchCount,
+		ReconciliationFailed:  res.ReconciliationFailed,
 	}
 }
 

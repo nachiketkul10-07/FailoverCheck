@@ -20,6 +20,7 @@ import (
 	"failovercheck/internal/models"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type Supervisor struct {
@@ -37,16 +38,19 @@ func NewSupervisor(cfg config.Config) *Supervisor {
 }
 
 func (s *Supervisor) ReadMemoryMetrics() models.MemoryMetrics {
-	// Cgroup v2
 	limit, errLim := readUint64File("/sys/fs/cgroup/memory.max")
 	curr, errCur := readUint64File("/sys/fs/cgroup/memory.current")
 	peak, _ := readUint64File("/sys/fs/cgroup/memory.peak")
 	source := "cgroup-v2"
 
 	if errLim != nil || errCur != nil || limit == 0 {
-		// Fallback to /proc/meminfo for non-cgroup environments
 		source = "proc-meminfo"
 		limit, curr = readProcMemInfo()
+	} else {
+		// Exclude reclaimable page cache (inactive_file) from cgroup-v2 working set
+		if inactiveFile := readCgroupInactiveFile("/sys/fs/cgroup/memory.stat"); inactiveFile > 0 && curr > inactiveFile {
+			curr -= inactiveFile
+		}
 	}
 
 	var headroom uint64
@@ -82,22 +86,45 @@ func (s *Supervisor) ReadCPUMetrics() models.CPUMetrics {
 			}
 		}
 	}
-	var usageUsec uint64
+	var usageUsec, nrThrottled, throttledUsec uint64
 	if b, err := os.ReadFile("/sys/fs/cgroup/cpu.stat"); err == nil {
 		for _, line := range strings.Split(string(b), "\n") {
-			if strings.HasPrefix(line, "usage_usec ") {
-				fields := strings.Fields(line)
-				if len(fields) == 2 {
-					usageUsec, _ = strconv.ParseUint(fields[1], 10, 64)
-				}
+			fields := strings.Fields(line)
+			if len(fields) != 2 {
+				continue
+			}
+			switch fields[0] {
+			case "usage_usec":
+				usageUsec, _ = strconv.ParseUint(fields[1], 10, 64)
+			case "nr_throttled":
+				nrThrottled, _ = strconv.ParseUint(fields[1], 10, 64)
+			case "throttled_usec":
+				throttledUsec, _ = strconv.ParseUint(fields[1], 10, 64)
 			}
 		}
 	}
 	return models.CPUMetrics{
-		QuotaRaw:   raw,
-		CoresLimit: cores,
-		UsageUsec:  usageUsec,
+		QuotaRaw:      raw,
+		CoresLimit:    cores,
+		UsageUsec:     usageUsec,
+		NrThrottled:   nrThrottled,
+		ThrottledUsec: throttledUsec,
 	}
+}
+
+func readCgroupInactiveFile(path string) uint64 {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "inactive_file" {
+			v, _ := strconv.ParseUint(fields[1], 10, 64)
+			return v
+		}
+	}
+	return 0
 }
 
 func readUint64File(path string) (uint64, error) {
@@ -146,9 +173,19 @@ func (s *Supervisor) CheckEtcd(ctx context.Context) models.ComponentHealth {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusOK {
-		return models.ComponentHealth{Name: "etcd", Status: "healthy", Role: "dcs", Detail: "etcd3 healthy", Port: 2379}
+		return models.ComponentHealth{Name: "etcd", Status: "healthy", Role: "dcs", Detail: "etcd3 healthy (1-member)", Port: 2379}
 	}
 	return models.ComponentHealth{Name: "etcd", Status: "degraded", Detail: fmt.Sprintf("http %d", resp.StatusCode), Port: 2379}
+}
+
+func (s *Supervisor) CheckDCSProxy(ctx context.Context) bool {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.EtcdProxyURL+"/health", nil)
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
 }
 
 type patroniStateResp struct {
@@ -207,7 +244,7 @@ func (s *Supervisor) CheckHAProxy(ctx context.Context) models.ComponentHealth {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusOK {
-		return models.ComponentHealth{Name: "haproxy", Status: "healthy", Role: "router", Detail: "routing primary on :6432", Port: 6432}
+		return models.ComponentHealth{Name: "haproxy", Status: "healthy", Role: "router", Detail: "writer :6432 / reader :6433", Port: 6432}
 	}
 	return models.ComponentHealth{Name: "haproxy", Status: "degraded", Detail: fmt.Sprintf("http %d", resp.StatusCode), Port: 6432}
 }
@@ -220,7 +257,7 @@ func (s *Supervisor) CheckToxiproxy(ctx context.Context) models.ComponentHealth 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusOK {
-		return models.ComponentHealth{Name: "toxiproxy", Status: "healthy", Role: "fault-proxy", Detail: "proxy pg active on :15432", Port: 15432}
+		return models.ComponentHealth{Name: "toxiproxy", Status: "healthy", Role: "fault-proxy", Detail: "pg :15432 / dcs :12379", Port: 15432}
 	}
 	return models.ComponentHealth{Name: "toxiproxy", Status: "degraded", Detail: fmt.Sprintf("http %d", resp.StatusCode), Port: 15432}
 }
@@ -229,50 +266,49 @@ func (s *Supervisor) StartService(serviceName string) error {
 	if !isAllowedService(serviceName) {
 		return fmt.Errorf("disallowed service: %s", serviceName)
 	}
-	cmd := exec.Command("s6-svc", "-u", "/run/service/"+serviceName)
-	return cmd.Run()
+	return exec.Command("s6-svc", "-u", "/run/service/"+serviceName).Run()
 }
 
 func (s *Supervisor) SuppressRestart(serviceName string) error {
 	if !isAllowedService(serviceName) {
 		return fmt.Errorf("disallowed service: %s", serviceName)
 	}
-	cmd := exec.Command("s6-svc", "-o", "/run/service/"+serviceName)
-	return cmd.Run()
+	return exec.Command("s6-svc", "-o", "/run/service/"+serviceName).Run()
 }
 
-// KillPrimaryProcessGroup simulates an unexpected primary crash:
-// 1. Suppresses s6 automatic restart (-o) so Patroni cannot immediately respawn.
-// 2. Sends SIGKILL to the Patroni agent and its managed PostgreSQL processes so the etcd leader lease expires.
+// KillPrimaryProcessGroup simulates an unexpected primary crash using deterministic
+// PIDs from s6-svstat and postmaster.pid plus verified child ancestry (never cmdline substrings).
 func (s *Supervisor) KillPrimaryProcessGroup(node string) error {
-	var svc, patroniPattern, pgPattern, postmasterPidFile string
+	var svc, postmasterPidFile string
 	switch node {
 	case "pg-a":
 		svc = "patroni-a"
-		patroniPattern = "/etc/patroni/patroni-a.yml"
-		pgPattern = "/var/lib/postgresql/data-a"
 		postmasterPidFile = "/var/lib/postgresql/data-a/postmaster.pid"
 	case "pg-b":
 		svc = "patroni-b"
-		patroniPattern = "/etc/patroni/patroni-b.yml"
-		pgPattern = "/var/lib/postgresql/data-b"
 		postmasterPidFile = "/var/lib/postgresql/data-b/postmaster.pid"
 	default:
 		return fmt.Errorf("invalid node: %s", node)
 	}
 
-	// Collect PIDs deterministically from s6-svstat and postmaster.pid before suppressing restart
 	pidSet := make(map[int]struct{})
-	if svPid, err := readS6ServicePID(svc); err == nil && svPid > 1 {
+	selfPID := os.Getpid()
+	myUID := os.Getuid()
+
+	if svPid, err := readS6ServicePID(svc); err == nil && svPid > 1 && svPid != selfPID {
 		pidSet[svPid] = struct{}{}
+		for _, c := range findDirectChildren(svPid, myUID) {
+			if c != selfPID {
+				pidSet[c] = struct{}{}
+			}
+		}
 	}
-	if pgPid, err := readPostmasterPID(postmasterPidFile); err == nil && pgPid > 1 {
+	if pgPid, err := readPostmasterPID(postmasterPidFile); err == nil && pgPid > 1 && pgPid != selfPID {
 		pidSet[pgPid] = struct{}{}
-	}
-	for _, pat := range []string{patroniPattern, pgPattern} {
-		pids, _ := findPIDsByCmdline(pat)
-		for _, pid := range pids {
-			pidSet[pid] = struct{}{}
+		for _, c := range findDirectChildren(pgPid, myUID) {
+			if c != selfPID {
+				pidSet[c] = struct{}{}
+			}
 		}
 	}
 
@@ -300,16 +336,18 @@ func readS6ServicePID(serviceName string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	// Format: "up (pid 123) 45 seconds"
-	s := string(out)
-	idx := strings.Index(s, "(pid ")
+	return parseS6ServicePID(string(out))
+}
+
+func parseS6ServicePID(out string) (int, error) {
+	idx := strings.Index(out, "(pid ")
 	if idx < 0 {
-		return 0, fmt.Errorf("unexpected s6-svstat output: %s", strings.TrimSpace(s))
+		return 0, fmt.Errorf("service not up: %s", strings.TrimSpace(out))
 	}
-	rest := s[idx+5:]
+	rest := out[idx+5:]
 	end := strings.IndexByte(rest, ')')
 	if end < 0 {
-		return 0, fmt.Errorf("unexpected s6-svstat output: %s", strings.TrimSpace(s))
+		return 0, fmt.Errorf("malformed s6-svstat: %s", strings.TrimSpace(out))
 	}
 	return strconv.Atoi(strings.TrimSpace(rest[:end]))
 }
@@ -319,37 +357,63 @@ func readPostmasterPID(path string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	lines := strings.SplitN(string(b), "\n", 2)
+	return parsePostmasterPID(string(b))
+}
+
+func parsePostmasterPID(content string) (int, error) {
+	lines := strings.SplitN(content, "\n", 2)
 	if len(lines) == 0 {
 		return 0, fmt.Errorf("empty postmaster.pid")
 	}
 	return strconv.Atoi(strings.TrimSpace(lines[0]))
 }
 
-func findPIDsByCmdline(substr string) ([]int, error) {
+func findDirectChildren(parentPID int, expectedUID int) []int {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return nil, err
+		return nil
 	}
-	var pids []int
+	var children []int
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
 		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid <= 1 {
+		if err != nil || pid <= 1 || pid == parentPID {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		statBytes, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
 		if err != nil {
 			continue
 		}
-		cmdline := strings.ReplaceAll(string(b), "\x00", " ")
-		if strings.Contains(cmdline, substr) {
-			pids = append(pids, pid)
+		ppid, ok := parseProcPPID(string(statBytes))
+		if !ok || ppid != parentPID {
+			continue
 		}
+		if fi, err := os.Stat(filepath.Join("/proc", e.Name())); err == nil {
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != expectedUID {
+				continue
+			}
+		}
+		children = append(children, pid)
 	}
-	return pids, nil
+	return children
+}
+
+func parseProcPPID(stat string) (int, bool) {
+	rp := strings.LastIndexByte(stat, ')')
+	if rp < 0 || rp+2 >= len(stat) {
+		return 0, false
+	}
+	fields := strings.Fields(stat[rp+2:])
+	if len(fields) < 2 {
+		return 0, false
+	}
+	ppid, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, false
+	}
+	return ppid, true
 }
 
 func isAllowedService(name string) bool {
@@ -387,18 +451,29 @@ func (s *Supervisor) TriggerSwitchover(ctx context.Context, leader, candidate st
 	return nil
 }
 
-func (s *Supervisor) EnsureToxiproxy(ctx context.Context) error {
-	// Check if proxy exists
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.ToxiproxyURL+"/proxies/pg", nil)
+func (s *Supervisor) EnsureToxiproxies(ctx context.Context) error {
+	if err := s.ensureSingleProxy(ctx, "pg", "127.0.0.1:15432", "127.0.0.1:6432"); err != nil {
+		return err
+	}
+	return s.ensureSingleProxy(ctx, "dcs", "127.0.0.1:12379", "127.0.0.1:2379")
+}
+
+func (s *Supervisor) ensureSingleProxy(ctx context.Context, name, listen, upstream string) error {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.ToxiproxyURL+"/proxies/"+name, nil)
 	resp, err := s.httpClient.Do(req)
 	if err == nil {
 		resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
-			return s.EnableToxiproxy(ctx)
+			return s.setProxyEnabled(ctx, name, true)
 		}
 	}
-	payload := `{"name":"pg","listen":"127.0.0.1:15432","upstream":"127.0.0.1:6432","enabled":true}`
-	req2, _ := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.ToxiproxyURL+"/proxies", strings.NewReader(payload))
+	payload, _ := json.Marshal(map[string]any{
+		"name":     name,
+		"listen":   listen,
+		"upstream": upstream,
+		"enabled":  true,
+	})
+	req2, _ := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.ToxiproxyURL+"/proxies", bytes.NewReader(payload))
 	req2.Header.Set("Content-Type", "application/json")
 	resp2, err := s.httpClient.Do(req2)
 	if err != nil {
@@ -406,22 +481,30 @@ func (s *Supervisor) EnsureToxiproxy(ctx context.Context) error {
 	}
 	defer resp2.Body.Close()
 	if resp2.StatusCode >= 300 {
-		return fmt.Errorf("toxiproxy create returned %d", resp2.StatusCode)
+		return fmt.Errorf("toxiproxy create %s returned %d", name, resp2.StatusCode)
 	}
 	return nil
 }
 
 func (s *Supervisor) DisableToxiproxy(ctx context.Context) error {
-	return s.setProxyEnabled(ctx, false)
+	return s.setProxyEnabled(ctx, "pg", false)
 }
 
 func (s *Supervisor) EnableToxiproxy(ctx context.Context) error {
-	return s.setProxyEnabled(ctx, true)
+	return s.setProxyEnabled(ctx, "pg", true)
 }
 
-func (s *Supervisor) setProxyEnabled(ctx context.Context, enabled bool) error {
+func (s *Supervisor) DisableDCSProxy(ctx context.Context) error {
+	return s.setProxyEnabled(ctx, "dcs", false)
+}
+
+func (s *Supervisor) EnableDCSProxy(ctx context.Context) error {
+	return s.setProxyEnabled(ctx, "dcs", true)
+}
+
+func (s *Supervisor) setProxyEnabled(ctx context.Context, name string, enabled bool) error {
 	payload, _ := json.Marshal(map[string]bool{"enabled": enabled})
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.ToxiproxyURL+"/proxies/pg", bytes.NewReader(payload))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.ToxiproxyURL+"/proxies/"+name, bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
@@ -429,15 +512,23 @@ func (s *Supervisor) setProxyEnabled(ctx context.Context, enabled bool) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("toxiproxy update returned %d", resp.StatusCode)
+		return fmt.Errorf("toxiproxy update %s returned %d", name, resp.StatusCode)
 	}
 	return nil
 }
 
 func (s *Supervisor) AddLatencyToxic(ctx context.Context, latencyMs int) error {
-	_ = s.ClearToxics(ctx)
+	return s.addLatency(ctx, "pg", "latency_down", latencyMs)
+}
+
+func (s *Supervisor) AddDCSLatencyToxic(ctx context.Context, latencyMs int) error {
+	return s.addLatency(ctx, "dcs", "dcs_latency", latencyMs)
+}
+
+func (s *Supervisor) addLatency(ctx context.Context, proxy, toxicName string, latencyMs int) error {
+	_ = s.clearToxic(ctx, proxy, toxicName)
 	payload, _ := json.Marshal(map[string]any{
-		"name":     "latency_down",
+		"name":     toxicName,
 		"type":     "latency",
 		"stream":   "downstream",
 		"toxicity": 1.0,
@@ -446,7 +537,7 @@ func (s *Supervisor) AddLatencyToxic(ctx context.Context, latencyMs int) error {
 			"jitter":  latencyMs / 5,
 		},
 	})
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.ToxiproxyURL+"/proxies/pg/toxics", bytes.NewReader(payload))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.ToxiproxyURL+"/proxies/"+proxy+"/toxics", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
@@ -454,19 +545,113 @@ func (s *Supervisor) AddLatencyToxic(ctx context.Context, latencyMs int) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("toxiproxy add toxic returned %d", resp.StatusCode)
+		return fmt.Errorf("toxiproxy add toxic %s returned %d", toxicName, resp.StatusCode)
 	}
 	return nil
 }
 
 func (s *Supervisor) ClearToxics(ctx context.Context) error {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, s.cfg.ToxiproxyURL+"/proxies/pg/toxics/latency_down", nil)
+	_ = s.clearToxic(ctx, "pg", "latency_down")
+	_ = s.clearToxic(ctx, "dcs", "dcs_latency")
+	return nil
+}
+
+func (s *Supervisor) clearToxic(ctx context.Context, proxy, toxicName string) error {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, s.cfg.ToxiproxyURL+"/proxies/"+proxy+"/toxics/"+toxicName, nil)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return err
 	}
 	resp.Body.Close()
 	return nil
+}
+
+// ProbeNodeWritable directly probes a specific PostgreSQL instance (5432 or 5433)
+// to verify recovery state and whether it accepts writes.
+func (s *Supervisor) ProbeNodeWritable(ctx context.Context, port int) (inRecovery bool, writable bool, err error) {
+	if s.cfg.PGSuperPassword == "" {
+		return false, false, fmt.Errorf("superuser password not set")
+	}
+	dsn := fmt.Sprintf("postgres://postgres:%s@127.0.0.1:%d/postgres?sslmode=disable&connect_timeout=2", s.cfg.PGSuperPassword, port)
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return false, false, err
+	}
+	defer conn.Close(ctx)
+	if err := conn.QueryRow(ctx, "SELECT pg_is_in_recovery()").Scan(&inRecovery); err != nil {
+		return false, false, err
+	}
+	return inRecovery, !inRecovery, nil
+}
+
+// ProbeNodeWriteRejected verifies that a standby/demoted PostgreSQL node rejects writes with SQLSTATE 25006.
+func (s *Supervisor) ProbeNodeWriteRejected(ctx context.Context, port int) (bool, error) {
+	if s.cfg.PGSuperPassword == "" {
+		return false, fmt.Errorf("superuser password not set")
+	}
+	dsn := fmt.Sprintf("postgres://postgres:%s@127.0.0.1:%d/postgres?sslmode=disable&connect_timeout=2", s.cfg.PGSuperPassword, port)
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close(ctx)
+	var inRec bool
+	if err := conn.QueryRow(ctx, "SELECT pg_is_in_recovery()").Scan(&inRec); err != nil {
+		return false, err
+	}
+	if !inRec {
+		return false, nil
+	}
+	_, wErr := conn.Exec(ctx, "CREATE TEMP TABLE _fc_demote_probe(x int)")
+	if wErr == nil {
+		return false, nil
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(wErr, &pgErr) && pgErr.Code == "25006" {
+		return true, nil
+	}
+	return false, fmt.Errorf("standby :%d returned non-25006 error: %w", port, wErr)
+}
+
+type HAProxyNodeStat struct {
+	ActiveConns int
+	Status      string
+}
+
+func (s *Supervisor) QueryHAProxyPrimaryStats(ctx context.Context) (map[string]HAProxyNodeStat, error) {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.HAProxyStatsURL, nil)
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
+	if err != nil {
+		return nil, err
+	}
+	return parseHAProxyPrimaryCSV(string(body)), nil
+}
+
+func parseHAProxyPrimaryCSV(csvText string) map[string]HAProxyNodeStat {
+	res := make(map[string]HAProxyNodeStat)
+	for _, line := range strings.Split(csvText, "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		cols := strings.Split(line, ",")
+		// HAProxy CSV: 0=pxname, 1=svname, 4=scur, 17=status
+		if len(cols) < 18 {
+			continue
+		}
+		if cols[0] == "postgres_primary" && (cols[1] == "pg-a" || cols[1] == "pg-b") {
+			scur, _ := strconv.Atoi(cols[4])
+			res[cols[1]] = HAProxyNodeStat{
+				ActiveConns: scur,
+				Status:      cols[17],
+			}
+		}
+	}
+	return res
 }
 
 func (s *Supervisor) QueryReplicationInfo(ctx context.Context, primaryPort int) models.ReplicationInfo {

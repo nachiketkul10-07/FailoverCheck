@@ -23,9 +23,11 @@ All backend components run inside a single 512 MB container supervised by `s6` (
 ## Measured Resource Feasibility (512 MB Container)
 
 Tested in Docker with `--memory=512m --memory-swap=512m`:
-- **Steady-state ready cluster**: ~318.5 MB RSS
-- **Peak during Patroni promotion + workload + rejoin**: ~318.6 MB RSS (~193 MB headroom below 512 MB)
-- **Unexpected primary crash (`FC-01`)**: Patroni election ~10.1 s, first verified write recovery ~10.6 s, old primary rejoin ~3.2 s
+- **Steady-state working-set memory** (`cgroup memory.current - inactive_file`): ~158 MB (total RSS ~318 MB on `main`)
+- **Final working-set memory after FC-01, FC-02, and FC-07**: ~176 MB (below the 430 MB target)
+- **Unexpected primary crash (`FC-01`)**:
+  - Live Render Free (Run #1 `1c491cd7` on `main`): Patroni election `9,513 ms`, app RTO `9,196 ms`, `252` confirmed / `73` failed writes
+  - Local 512 MB suite (`feat/engineering-upgrade-v2`): `FC-01` RTO `10,199 ms`, `FC-02` RTO `167 ms`, `FC-07` DCS isolation self-fencing verified (`8,653 ms`), `8/8` safety invariants and `consistency=true` across all 3 scenarios
 
 ## Known Limitations
 

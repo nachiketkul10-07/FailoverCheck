@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
-import { Database, Play, RefreshCw, Shield } from 'lucide-react';
+import { Database, Play, Shield } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
 import type { Scenario, ScenarioOptions, SystemStatus } from '../api/types';
 import { ConfirmModal } from '../components/ConfirmModal';
@@ -51,12 +51,6 @@ export function PlaygroundPage({ status }: { status?: SystemStatus }) {
     },
   });
 
-  const recoverMut = useMutation({
-    mutationFn: apiClient.recoverCluster,
-    onSuccess: () => toast.info('Cluster recovery initiated'),
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Recovery failed'),
-  });
-
   const canRun =
     Boolean(status?.ready) &&
     !status?.active_run_id &&
@@ -75,10 +69,10 @@ export function PlaygroundPage({ status }: { status?: SystemStatus }) {
           <h1>Failover playground</h1>
           <p>Select an allowlisted failure scenario, configure bounded parameters, and execute against the live Patroni cluster.</p>
         </div>
-        {status?.state === 'degraded' && (
-          <button className="btn-secondary" onClick={() => recoverMut.mutate()} disabled={recoverMut.isPending}>
-            <RefreshCw size={14} /> Recover cluster
-          </button>
+        {(status?.state === 'degraded' || status?.state === 'blocked') && (
+          <span className="state" title="Requires operator Bearer authorization (FC_OPERATOR_TOKEN)">
+            OPERATOR RECOVERY REQUIRED
+          </span>
         )}
       </div>
 

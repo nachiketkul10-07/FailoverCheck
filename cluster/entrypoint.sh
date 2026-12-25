@@ -12,6 +12,7 @@ export FC_SUPER_PASSWORD="${FC_SUPER_PASSWORD:-$(gen_pw)}"
 export FC_REWIND_PASSWORD="${FC_REWIND_PASSWORD:-$(gen_pw)}"
 export FC_PG_DSN="postgres://appuser:${FC_APP_PASSWORD}@127.0.0.1:15432/failovercheck?sslmode=disable"
 export FC_PG_DIRECT_HAPROXY_DSN="postgres://appuser:${FC_APP_PASSWORD}@127.0.0.1:6432/failovercheck?sslmode=disable"
+export FC_PG_READER_DSN="postgres://appuser:${FC_APP_PASSWORD}@127.0.0.1:6433/failovercheck?sslmode=disable"
 export FC_PG_SUPER_DSN="postgres://postgres:${FC_SUPER_PASSWORD}@127.0.0.1:6432/postgres?sslmode=disable"
 
 # Clean ephemeral state on fresh container boot
@@ -39,7 +40,7 @@ exec /usr/local/bin/etcd \
   --name etcd0 \
   --data-dir /var/lib/etcd \
   --listen-client-urls http://127.0.0.1:2379 \
-  --advertise-client-urls http://127.0.0.1:2379 \
+  --advertise-client-urls http://127.0.0.1:12379 \
   --listen-peer-urls http://127.0.0.1:2380 \
   --initial-advertise-peer-urls http://127.0.0.1:2380 \
   --initial-cluster etcd0=http://127.0.0.1:2380 \
