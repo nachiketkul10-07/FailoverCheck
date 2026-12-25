@@ -62,6 +62,7 @@ func TestEvaluateSafetyInvariants(t *testing.T) {
 	invs := EvaluateSafetyInvariants(InvariantInput{
 		Run:                    run,
 		WritableCountPost:      1,
+		WritableCountProbeOK:   true,
 		DemotedWriteRejected:   true,
 		DemotedNodeTested:      true,
 		HAProxyRoutedToReplica: false,
@@ -74,13 +75,14 @@ func TestEvaluateSafetyInvariants(t *testing.T) {
 		}
 	}
 
-	// Regression: if LeaseExpiredOrFenced is false or ReaderVerified is false, INV-3/INV-5/INV-8 must fail
+	// Regression: failed probe, replica routing, or missing fencing must fail invariants
 	invsFail := EvaluateSafetyInvariants(InvariantInput{
 		Run:                    run,
 		WritableCountPost:      1,
+		WritableCountProbeOK:   false,
 		DemotedWriteRejected:   false,
 		DemotedNodeTested:      false,
-		HAProxyRoutedToReplica: false,
+		HAProxyRoutedToReplica: true,
 		LeaseExpiredOrFenced:   false,
 		ReaderVerified:         false,
 	})
@@ -88,7 +90,7 @@ func TestEvaluateSafetyInvariants(t *testing.T) {
 	for _, inv := range invsFail {
 		invMap[inv.ID] = inv.Passed
 	}
-	if invMap["INV-3"] || invMap["INV-5"] || invMap["INV-8"] {
-		t.Fatalf("expected INV-3, INV-5, INV-8 to fail when evidence is false, got %+v", invMap)
+	if invMap["INV-1"] || invMap["INV-3"] || invMap["INV-4"] || invMap["INV-5"] || invMap["INV-8"] {
+		t.Fatalf("expected INV-1, INV-3, INV-4, INV-5, INV-8 to fail when evidence is false, got %+v", invMap)
 	}
 }

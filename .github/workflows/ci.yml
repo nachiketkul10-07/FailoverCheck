@@ -98,22 +98,22 @@ jobs:
             done
             curl -sf "http://127.0.0.1:18080/api/v1/runs/$RUN_ID/report?format=json" -o "/tmp/$RUN_ID.json"
             python3 - "$SCEN" "/tmp/$RUN_ID.json" <<'PY'
-import hashlib, json, sys
-scen, path = sys.argv[1], sys.argv[2]
-with open(path, "r") as f:
-    doc = json.load(f)
-assert doc["state"] == "completed", f"{scen}: state={doc['state']} err={doc.get('error')}"
-assert doc["sql_verified"] is True, f"{scen}: sql_verified false"
-assert doc["pool_metrics"]["reader_write_rejected"] is True, f"{scen}: reader 25006 not verified"
-assert doc["consistency"]["valid"] is True, f"{scen}: consistency failed"
-invs = doc.get("invariants", [])
-assert len(invs) == 8 and all(i["passed"] for i in invs), f"{scen}: invariants failed: {invs}"
-if scen == "fc-07-dcs-isolation":
-    assert any(e["type"] == "self_fencing_observed" for e in doc["events"]), "FC-07 missing self_fencing_observed"
-chk = doc.pop("checksum_sha256", "")
-assert len(chk) == 64, "missing sha256 checksum"
-print(f"VERIFIED {scen}: 8/8 invariants, consistency=true, reader_25006=true, rto={doc['recovery_duration_ms']}ms")
-PY
+            import json, sys
+            scen, path = sys.argv[1], sys.argv[2]
+            with open(path, "r") as f:
+                doc = json.load(f)
+            assert doc["state"] == "completed", f"{scen}: state={doc['state']} err={doc.get('error')}"
+            assert doc["sql_verified"] is True, f"{scen}: sql_verified false"
+            assert doc["pool_metrics"]["reader_write_rejected"] is True, f"{scen}: reader 25006 not verified"
+            assert doc["consistency"]["valid"] is True, f"{scen}: consistency failed"
+            invs = doc.get("invariants", [])
+            assert len(invs) == 8 and all(i["passed"] for i in invs), f"{scen}: invariants failed: {invs}"
+            if scen == "fc-07-dcs-isolation":
+                assert any(e["type"] == "self_fencing_observed" for e in doc["events"]), "FC-07 missing self_fencing_observed"
+            chk = doc.get("checksum_sha256", "")
+            assert len(chk) == 64, "missing sha256 checksum"
+            print(f"VERIFIED {scen}: 8/8 invariants, consistency=true, reader_25006=true, rto={doc['recovery_duration_ms']}ms")
+            PY
             go run ./cmd/fc-verify "/tmp/$RUN_ID.json"
           }
 

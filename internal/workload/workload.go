@@ -57,15 +57,22 @@ type Result struct {
 	Traces                []models.OperationTrace
 }
 
+var (
+	ErrDuplicateOperation = errors.New("duplicate operation_id with identical payload rejected (23505)")
+	ErrPayloadMismatch    = errors.New("reused operation_id with different payload_hash rejected")
+)
+
 type Runner struct {
 	pool            *pgxpool.Pool
 	runID           string
 	mu              sync.Mutex
 	ops             []OpRecord
 	seqGen          atomic.Int64
+	inFlight        atomic.Int64
 	paused          atomic.Bool
 	currentPhase    atomic.Value
 	faultAt         atomic.Pointer[time.Time]
+	recoveryStartAt atomic.Pointer[time.Time]
 	firstFailureAt  atomic.Pointer[time.Time]
 	firstAfterFault atomic.Pointer[time.Time]
 }
@@ -91,8 +98,19 @@ func (r *Runner) ResumeWrites() {
 	r.paused.Store(false)
 }
 
+func (r *Runner) InFlight() int64 {
+	return r.inFlight.Load()
+}
+
 func (r *Runner) MarkFaultInjected(t time.Time) {
 	r.faultAt.Store(&t)
+}
+
+// MarkRecoveryWindowStart marks when service recovery begins (after fault/isolation
+// has taken effect and restoration/promotion has started), preventing pre-recovery
+// writes from counting as post-recovery RTO.
+func (r *Runner) MarkRecoveryWindowStart(t time.Time) {
+	r.recoveryStartAt.Store(&t)
 }
 
 func (r *Runner) Run(ctx context.Context, concurrency int) {
@@ -134,6 +152,8 @@ func hashPayload(p string) string {
 }
 
 func (r *Runner) execOne(ctx context.Context, workerID int) {
+	r.inFlight.Add(1)
+	defer r.inFlight.Add(-1)
 	opID := uuid.NewString()
 	clientID := fmt.Sprintf("worker-%d", workerID)
 	seq := int(r.seqGen.Add(1))
@@ -169,7 +189,11 @@ func (r *Runner) execOne(ctx context.Context, workerID int) {
 
 	if err == nil {
 		rec.Succeeded = true
-		if f := r.faultAt.Load(); f != nil && invokedAt.After(*f) {
+		win := r.recoveryStartAt.Load()
+		if win == nil {
+			win = r.faultAt.Load()
+		}
+		if win != nil && invokedAt.After(*win) {
 			r.firstAfterFault.CompareAndSwap(nil, &completedAt)
 		}
 	} else {
@@ -299,16 +323,12 @@ func (r *Runner) ReconcileAndTestDuplicates(ctx context.Context) Result {
 		res.Traces = append(res.Traces, trace)
 	}
 
-	// Test duplicate prevention & payload-mismatch rejection in PostgreSQL
+	// Test duplicate prevention & payload-mismatch validation via application-level idempotent helper
 	if sampleConfirmed.OperationID != "" {
 		dupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		_, err := r.pool.Exec(dupCtx, `
-			INSERT INTO fc_workload_ops (operation_id, run_id, client_id, seq, payload_hash, payload, phase, served_by_port)
-			VALUES ($1, $2, $3, 0, $4, $5, 'cleanup', inet_server_port())
-		`, sampleConfirmed.OperationID, r.runID, sampleConfirmed.ClientID, sampleConfirmed.PayloadHash, sampleConfirmed.Payload)
+		errIdent := ExecIdempotentWrite(dupCtx, r.pool, sampleConfirmed.OperationID, r.runID, sampleConfirmed.ClientID, 0, sampleConfirmed.Payload, "cleanup")
 		cancel()
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if errors.Is(errIdent, ErrDuplicateOperation) {
 			res.DuplicateBlockedCount++
 			for i := range res.Traces {
 				if res.Traces[i].OperationID == sampleConfirmed.OperationID {
@@ -318,19 +338,11 @@ func (r *Runner) ReconcileAndTestDuplicates(ctx context.Context) Result {
 			}
 		}
 
-		// Actual DB-level payload-mismatch test: attempt to reuse operation_id with a different payload_hash
 		mismatchPayload := sampleConfirmed.Payload + "-mutated"
-		mismatchHash := hashPayload(mismatchPayload)
 		mCtx, mCancel := context.WithTimeout(ctx, 2*time.Second)
-		_, mErr := r.pool.Exec(mCtx, `
-			INSERT INTO fc_workload_ops (operation_id, run_id, client_id, seq, payload_hash, payload, phase, served_by_port)
-			VALUES ($1, $2, $3, 0, $4, $5, 'mismatch_test', inet_server_port())
-		`, sampleConfirmed.OperationID, r.runID, sampleConfirmed.ClientID, mismatchHash, mismatchPayload)
-		var storedHash string
-		vErr := r.pool.QueryRow(mCtx, "SELECT payload_hash FROM fc_workload_ops WHERE operation_id = $1", sampleConfirmed.OperationID).Scan(&storedHash)
+		errMismatch := ExecIdempotentWrite(mCtx, r.pool, sampleConfirmed.OperationID, r.runID, sampleConfirmed.ClientID, 0, mismatchPayload, "mismatch_test")
 		mCancel()
-		var mPgErr *pgconn.PgError
-		if errors.As(mErr, &mPgErr) && mPgErr.Code == "23505" && vErr == nil && storedHash == sampleConfirmed.PayloadHash && storedHash != mismatchHash {
+		if errors.Is(errMismatch, ErrPayloadMismatch) {
 			res.PayloadMismatchCount++
 			for i := range res.Traces {
 				if res.Traces[i].OperationID == sampleConfirmed.OperationID {
@@ -345,6 +357,35 @@ func (r *Runner) ReconcileAndTestDuplicates(ctx context.Context) Result {
 	res.P95LatencyMs = percentile(latencies, 95)
 	res.P99LatencyMs = percentile(latencies, 99)
 	return res
+}
+
+// ExecIdempotentWrite inserts an operation and, on 23505 conflict, distinguishes
+// an identical-payload duplicate retry from a payload-mismatch reuse.
+func ExecIdempotentWrite(ctx context.Context, pool *pgxpool.Pool, opID, runID, clientID string, seq int, payload, phase string) error {
+	pHash := hashPayload(payload)
+	_, err := pool.Exec(ctx, `
+		INSERT INTO fc_workload_ops (operation_id, run_id, client_id, seq, payload_hash, payload, phase, served_by_port)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, inet_server_port())
+	`, opID, runID, clientID, seq, pHash, payload, phase)
+	if err == nil {
+		return nil
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		return err
+	}
+	var storedHash string
+	if qErr := pool.QueryRow(ctx, "SELECT payload_hash FROM fc_workload_ops WHERE operation_id = $1", opID).Scan(&storedHash); qErr != nil {
+		return qErr
+	}
+	return ClassifyConflict(pHash, storedHash)
+}
+
+func ClassifyConflict(newHash, storedHash string) error {
+	if newHash == storedHash {
+		return ErrDuplicateOperation
+	}
+	return ErrPayloadMismatch
 }
 
 func (r *Runner) ToTransactionSummary(res Result) models.TransactionSummary {

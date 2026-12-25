@@ -24,6 +24,15 @@ func ComputeRunChecksum(run *models.TestRun) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func VerifyRunChecksum(run *models.TestRun) (valid bool, expected string, actual string) {
+	if run == nil || run.ChecksumSHA256 == "" {
+		return false, "", ""
+	}
+	expected = ComputeRunChecksum(run)
+	actual = run.ChecksumSHA256
+	return expected == actual && expected != "", expected, actual
+}
+
 func GenerateJSON(run *models.TestRun) ([]byte, error) {
 	cp := *run
 	if cp.SchemaVersion == "" {

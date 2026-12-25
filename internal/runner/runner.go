@@ -236,6 +236,7 @@ type stageTimings struct {
 	electionMs    int64
 	promotionMs   int64
 	haproxyMs     int64
+	firstReadMs   int64
 	rejoinMs      int64
 	leaseOrFenced bool
 }
@@ -336,7 +337,7 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 	case "fc-06-replication-health":
 		st.faultAt = time.Now().UTC()
 		wl.MarkFaultInjected(st.faultAt)
-		st.leaseOrFenced = true
+		wl.MarkRecoveryWindowStart(st.faultAt)
 		o.setState(run, models.RunRecoveryVerification)
 		wl.SetPhase(models.RunRecoveryVerification)
 		o.emit(run, models.RunRecoveryVerification, "replication_sampled", "postgresql", origLeader, "Observing streaming WAL replication and reader/writer routing", nil)
@@ -361,13 +362,17 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 	o.setState(run, models.RunRecoveryVerification)
 	var servedPort int
 	var inRec bool
-	if err := pool.QueryRow(ctx, "SELECT inet_server_port(), pg_is_in_recovery()").Scan(&servedPort, &inRec); err != nil || inRec {
-		o.failRun(run, "sql_verification_failed", fmt.Errorf("post-recovery SQL check failed (port=%d, in_recovery=%v, err=%v)", servedPort, inRec, err))
+	if err := pool.QueryRow(ctx, "SELECT inet_server_port(), pg_is_in_recovery()").Scan(&servedPort, &inRec); err != nil {
+		o.failRun(run, "sql_verification_failed", fmt.Errorf("post-recovery SQL check failed: %w", err))
 		return
 	}
-	firstReadMs := time.Since(st.faultAt).Milliseconds()
-	if firstReadMs < 0 {
-		firstReadMs = 0
+	if inRec {
+		o.failRun(run, "sql_verification_failed", fmt.Errorf("HAProxy writer endpoint :%d routed to a standby in recovery", servedPort))
+		return
+	}
+	firstReadMs := st.firstReadMs
+	if firstReadMs == 0 && !st.faultAt.IsZero() {
+		firstReadMs = time.Since(st.faultAt).Milliseconds()
 	}
 
 	// Enforce reader (:6433) verification (only SQLSTATE 25006 passes)
@@ -424,14 +429,11 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 
 	consistency := verify.CheckKeyedRegisterHistory(res.Traces)
 
-	rpoStatus := "unavailable"
-	var estRPOMs *int64
+	rpoStatus := "time_based_rpo_unavailable"
 	if res.AcknowledgedLost > 0 {
-		rpoStatus = "data_loss_observed"
-	} else if res.AcknowledgedRecovered > 0 && topoBefore.Replication.LagBytes == 0 {
-		rpoStatus = "zero_observed"
-		z := int64(0)
-		estRPOMs = &z
+		rpoStatus = "acknowledged_write_loss_observed"
+	} else if res.AcknowledgedRecovered > 0 {
+		rpoStatus = "zero_acknowledged_loss_observed_time_rpo_unavailable"
 	}
 
 	o.mu.Lock()
@@ -472,18 +474,19 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 		AcknowledgedWritesRecovered: res.AcknowledgedRecovered,
 		UncertainReconciledCommit:   res.UncertainCommitted,
 		UncertainReconciledAbsent:   res.UncertainRolledBack,
-		EstimatedRPOMs:              estRPOMs,
+		EstimatedRPOMs:              nil,
 		EstimatedRPOStatus:          rpoStatus,
-		Note:                        "Asynchronous replication can lose acknowledged writes if the primary crashes before WAL reaches the standby; estimated_rpo_ms is omitted when unmeasurable.",
+		Note:                        "Asynchronous replication can lose acknowledged writes if the primary crashes before WAL reaches the standby. Observed write-survival counts are reported separately; time-based estimated_rpo_ms is omitted because continuous WAL byte-time lag is not tracked.",
 	}
 
 	// Evaluate invariants BEFORE setting completed
 	run.Invariants = verify.EvaluateSafetyInvariants(verify.InvariantInput{
 		Run:                    run,
 		WritableCountPost:      writableCount,
+		WritableCountProbeOK:   errA == nil && errB == nil,
 		DemotedWriteRejected:   demotedRejected,
 		DemotedNodeTested:      demotedTested,
-		HAProxyRoutedToReplica: false,
+		HAProxyRoutedToReplica: inRec,
 		LeaseExpiredOrFenced:   st.leaseOrFenced,
 		ReaderVerified:         poolMetrics.ReaderHealthy && poolMetrics.ReaderWriteRejected,
 	})
@@ -509,9 +512,10 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 	run.Invariants = verify.EvaluateSafetyInvariants(verify.InvariantInput{
 		Run:                    run,
 		WritableCountPost:      writableCount,
+		WritableCountProbeOK:   errA == nil && errB == nil,
 		DemotedWriteRejected:   demotedRejected,
 		DemotedNodeTested:      demotedTested,
-		HAProxyRoutedToReplica: false,
+		HAProxyRoutedToReplica: inRec,
 		LeaseExpiredOrFenced:   st.leaseOrFenced,
 		ReaderVerified:         poolMetrics.ReaderHealthy && poolMetrics.ReaderWriteRejected,
 	})
@@ -591,6 +595,15 @@ func (o *Orchestrator) runPrimaryCrash(ctx context.Context, run *models.TestRun,
 	}
 	o.emit(run, models.RunRoutingVerification, "haproxy_verified", "haproxy", origReplica, fmt.Sprintf("HAProxy routed primary traffic to %s (%dms)", origReplica, st.haproxyMs), nil)
 
+	// Measure first SQL read through pgxpool right after HAProxy routing recovers (before rejoin)
+	if pool := o.mgr.Pool(); pool != nil {
+		var p int
+		var r bool
+		if err := pool.QueryRow(ctx, "SELECT inet_server_port(), pg_is_in_recovery()").Scan(&p, &r); err == nil && !r {
+			st.firstReadMs = time.Since(st.faultAt).Milliseconds()
+		}
+	}
+
 	o.setState(run, models.RunRejoin)
 	wl.SetPhase(models.RunRejoin)
 	rejoinStart := time.Now()
@@ -634,8 +647,24 @@ func (o *Orchestrator) runPlannedSwitchover(ctx context.Context, run *models.Tes
 	}
 
 	o.setState(run, models.RunFaultInjection)
-	beforeStats, _ := sup.QueryHAProxyPrimaryStats(ctx)
+	beforeStats, err := sup.QueryHAProxyPrimaryStats(ctx)
+	if err != nil {
+		return st, fmt.Errorf("failed to read HAProxy stats before draining: %w", err)
+	}
+	beforeStat, ok := beforeStats[origLeader]
+	if !ok {
+		return st, fmt.Errorf("HAProxy stats missing backend %s before draining", origLeader)
+	}
 	wl.PauseWrites()
+
+	// Wait for in-flight SQL queries to finish, then reset idle pool connections so HAProxy scur drains to 0
+	inFlightDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(inFlightDeadline) && wl.InFlight() > 0 {
+		sleepCtx(ctx, 50*time.Millisecond)
+	}
+	if pool := o.mgr.Pool(); pool != nil {
+		pool.Reset()
+	}
 
 	drained := false
 	drainDeadline := time.Now().Add(5 * time.Second)
@@ -643,15 +672,21 @@ func (o *Orchestrator) runPlannedSwitchover(ctx context.Context, run *models.Tes
 	for time.Now().Before(drainDeadline) {
 		stats, err := sup.QueryHAProxyPrimaryStats(ctx)
 		if err == nil {
-			finalScur = stats[origLeader].ActiveConns
-			if finalScur <= 1 {
-				drained = true
-				break
+			if s, exists := stats[origLeader]; exists {
+				finalScur = s.ActiveConns
+				if finalScur == 0 {
+					drained = true
+					break
+				}
 			}
 		}
-		sleepCtx(ctx, 250*time.Millisecond)
+		sleepCtx(ctx, 200*time.Millisecond)
 	}
-	o.emit(run, models.RunFaultInjection, "drain_completed", "haproxy", origLeader, fmt.Sprintf("Drained new writes on %s (initial_scur=%d -> final_scur=%d, drained=%v)", origLeader, beforeStats[origLeader].ActiveConns, finalScur, drained), nil)
+	if !drained {
+		wl.ResumeWrites()
+		return st, fmt.Errorf("HAProxy connections on %s did not drain within 5s (scur=%d)", origLeader, finalScur)
+	}
+	o.emit(run, models.RunFaultInjection, "drain_completed", "haproxy", origLeader, fmt.Sprintf("Drained new writes on %s (initial_scur=%d -> final_scur=%d, drained=%v)", origLeader, beforeStat.ActiveConns, finalScur, drained), nil)
 
 	if err := sup.TriggerSwitchover(ctx, origLeader, origReplica); err != nil {
 		wl.ResumeWrites()
@@ -694,7 +729,6 @@ func (o *Orchestrator) runNetworkInterruption(ctx context.Context, run *models.T
 	}
 	st.faultAt = time.Now().UTC()
 	wl.MarkFaultInjected(st.faultAt)
-	st.leaseOrFenced = true
 	o.emit(run, models.RunFaultInjection, "toxiproxy_disabled", "toxiproxy", "", "Disabled Toxiproxy :15432 to sever active TCP connections", nil)
 	sleepCtx(ctx, 3*time.Second)
 
@@ -703,6 +737,7 @@ func (o *Orchestrator) runNetworkInterruption(ctx context.Context, run *models.T
 	if err := sup.EnableToxiproxy(ctx); err != nil {
 		return st, err
 	}
+	wl.MarkRecoveryWindowStart(time.Now().UTC())
 	st.haproxyMs = time.Since(st.faultAt).Milliseconds()
 	o.emit(run, models.RunRoutingVerification, "toxiproxy_enabled", "toxiproxy", "", "Re-enabled Toxiproxy :15432; observing pgxpool reconnection", nil)
 	return st, nil
@@ -721,13 +756,13 @@ func (o *Orchestrator) runNetworkLatency(ctx context.Context, run *models.TestRu
 	}
 	st.faultAt = time.Now().UTC()
 	wl.MarkFaultInjected(st.faultAt)
-	st.leaseOrFenced = true
 	o.emit(run, models.RunFaultInjection, "latency_injected", "toxiproxy", "", fmt.Sprintf("Injected %dms downstream latency via Toxiproxy", lat), nil)
 	sleepCtx(ctx, time.Duration(run.Options.DurationSec-4)*time.Second)
 
 	o.setState(run, models.RunRoutingVerification)
 	wl.SetPhase(models.RunRoutingVerification)
 	_ = sup.ClearToxics(ctx)
+	wl.MarkRecoveryWindowStart(time.Now().UTC())
 	st.haproxyMs = time.Since(st.faultAt).Milliseconds()
 	o.emit(run, models.RunRoutingVerification, "latency_cleared", "toxiproxy", "", "Cleared Toxiproxy latency toxic", nil)
 	return st, nil
@@ -774,9 +809,13 @@ func (o *Orchestrator) runDCSIsolation(ctx context.Context, run *models.TestRun,
 		return st, fmt.Errorf("self-fencing NOT observed: %s (:%d) remained writable during DCS isolation", origLeader, leaderPort)
 	}
 
-	// Also verify replica did NOT promote during DCS isolation
+	// Also verify replica did NOT promote during DCS isolation (fail on any probe error)
 	_, repWritable, repErr := sup.ProbeNodeWritable(ctx, repPort)
-	if repErr == nil && repWritable {
+	if repErr != nil {
+		_ = sup.EnableDCSProxy(ctx)
+		return st, fmt.Errorf("standby probe failed during DCS isolation on %s (:%d): %w", origReplica, repPort, repErr)
+	}
+	if repWritable {
 		_ = sup.EnableDCSProxy(ctx)
 		return st, fmt.Errorf("safety violation: replica %s (:%d) became writable during DCS isolation", origReplica, repPort)
 	}
@@ -789,6 +828,8 @@ func (o *Orchestrator) runDCSIsolation(ctx context.Context, run *models.TestRun,
 	if err := sup.EnableDCSProxy(ctx); err != nil {
 		return st, err
 	}
+	restoreAt := time.Now().UTC()
+	wl.MarkRecoveryWindowStart(restoreAt)
 	o.emit(run, models.RunRoutingVerification, "dcs_restored", "toxiproxy-dcs", origLeader, "Restored Toxiproxy DCS proxy (:12379); waiting for cluster recovery", nil)
 
 	deadline := time.Now().Add(25 * time.Second)
