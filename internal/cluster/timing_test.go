@@ -42,3 +42,16 @@ func TestParseS6AndPostmasterPID(t *testing.T) {
 		t.Fatalf("expected 519, got %d err=%v", pgPid, err)
 	}
 }
+
+func TestParseHAProxyPrimaryCSV(t *testing.T) {
+	csv := "# pxname,svname,qcur,qmax,scur,smax,slim,stot,bin,bout,dreq,dresp,ereq,econ,eresp,wretr,wredis,status\n" +
+		"postgres_primary,pg-a,0,0,2,5,25,10,0,0,0,0,0,0,0,0,0,UP,\n" +
+		"postgres_primary,pg-b,0,0,0,0,25,0,0,0,0,0,0,0,0,0,0,DOWN,\n"
+	stats := parseHAProxyPrimaryCSV(csv)
+	if stats["pg-a"].ActiveConns != 2 || stats["pg-a"].Status != "UP" {
+		t.Fatalf("unexpected pg-a stats: %+v", stats["pg-a"])
+	}
+	if stats["pg-b"].ActiveConns != 0 || stats["pg-b"].Status != "DOWN" {
+		t.Fatalf("unexpected pg-b stats: %+v", stats["pg-b"])
+	}
+}

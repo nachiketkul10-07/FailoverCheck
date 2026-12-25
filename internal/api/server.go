@@ -268,6 +268,12 @@ type applyTimingReq struct {
 }
 
 func (s *Server) handleApplyTiming(w http.ResponseWriter, r *http.Request) {
+	if !s.mgr.TryLockLifecycle() {
+		security.WriteJSONError(w, http.StatusConflict, "lifecycle_busy", "Another experiment or recovery holds the cluster lifecycle lock")
+		return
+	}
+	defer s.mgr.UnlockLifecycle()
+
 	st, _ := s.mgr.State()
 	if st != models.ClusterReady || s.orch.ActiveRunID() != "" {
 		security.WriteJSONError(w, http.StatusConflict, "cluster_not_ready", "Timing changes require a healthy idle cluster")

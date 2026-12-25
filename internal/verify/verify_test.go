@@ -66,10 +66,29 @@ func TestEvaluateSafetyInvariants(t *testing.T) {
 		DemotedNodeTested:      true,
 		HAProxyRoutedToReplica: false,
 		LeaseExpiredOrFenced:   true,
+		ReaderVerified:         true,
 	})
 	for _, inv := range invs {
 		if !inv.Passed {
 			t.Fatalf("expected %s to pass, got %+v", inv.ID, inv)
 		}
+	}
+
+	// Regression: if LeaseExpiredOrFenced is false or ReaderVerified is false, INV-3/INV-5/INV-8 must fail
+	invsFail := EvaluateSafetyInvariants(InvariantInput{
+		Run:                    run,
+		WritableCountPost:      1,
+		DemotedWriteRejected:   false,
+		DemotedNodeTested:      false,
+		HAProxyRoutedToReplica: false,
+		LeaseExpiredOrFenced:   false,
+		ReaderVerified:         false,
+	})
+	invMap := make(map[string]bool)
+	for _, inv := range invsFail {
+		invMap[inv.ID] = inv.Passed
+	}
+	if invMap["INV-3"] || invMap["INV-5"] || invMap["INV-8"] {
+		t.Fatalf("expected INV-3, INV-5, INV-8 to fail when evidence is false, got %+v", invMap)
 	}
 }

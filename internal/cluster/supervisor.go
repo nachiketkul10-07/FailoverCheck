@@ -20,6 +20,7 @@ import (
 	"failovercheck/internal/models"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type Supervisor struct {
@@ -45,6 +46,11 @@ func (s *Supervisor) ReadMemoryMetrics() models.MemoryMetrics {
 	if errLim != nil || errCur != nil || limit == 0 {
 		source = "proc-meminfo"
 		limit, curr = readProcMemInfo()
+	} else {
+		// Exclude reclaimable page cache (inactive_file) from cgroup-v2 working set
+		if inactiveFile := readCgroupInactiveFile("/sys/fs/cgroup/memory.stat"); inactiveFile > 0 && curr > inactiveFile {
+			curr -= inactiveFile
+		}
 	}
 
 	var headroom uint64
@@ -104,6 +110,21 @@ func (s *Supervisor) ReadCPUMetrics() models.CPUMetrics {
 		NrThrottled:   nrThrottled,
 		ThrottledUsec: throttledUsec,
 	}
+}
+
+func readCgroupInactiveFile(path string) uint64 {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "inactive_file" {
+			v, _ := strconv.ParseUint(fields[1], 10, 64)
+			return v
+		}
+	}
+	return 0
 }
 
 func readUint64File(path string) (uint64, error) {
@@ -561,6 +582,76 @@ func (s *Supervisor) ProbeNodeWritable(ctx context.Context, port int) (inRecover
 		return false, false, err
 	}
 	return inRecovery, !inRecovery, nil
+}
+
+// ProbeNodeWriteRejected verifies that a standby/demoted PostgreSQL node rejects writes with SQLSTATE 25006.
+func (s *Supervisor) ProbeNodeWriteRejected(ctx context.Context, port int) (bool, error) {
+	if s.cfg.PGSuperPassword == "" {
+		return false, fmt.Errorf("superuser password not set")
+	}
+	dsn := fmt.Sprintf("postgres://postgres:%s@127.0.0.1:%d/postgres?sslmode=disable&connect_timeout=2", s.cfg.PGSuperPassword, port)
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close(ctx)
+	var inRec bool
+	if err := conn.QueryRow(ctx, "SELECT pg_is_in_recovery()").Scan(&inRec); err != nil {
+		return false, err
+	}
+	if !inRec {
+		return false, nil
+	}
+	_, wErr := conn.Exec(ctx, "CREATE TEMP TABLE _fc_demote_probe(x int)")
+	if wErr == nil {
+		return false, nil
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(wErr, &pgErr) && pgErr.Code == "25006" {
+		return true, nil
+	}
+	return false, fmt.Errorf("standby :%d returned non-25006 error: %w", port, wErr)
+}
+
+type HAProxyNodeStat struct {
+	ActiveConns int
+	Status      string
+}
+
+func (s *Supervisor) QueryHAProxyPrimaryStats(ctx context.Context) (map[string]HAProxyNodeStat, error) {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.HAProxyStatsURL, nil)
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
+	if err != nil {
+		return nil, err
+	}
+	return parseHAProxyPrimaryCSV(string(body)), nil
+}
+
+func parseHAProxyPrimaryCSV(csvText string) map[string]HAProxyNodeStat {
+	res := make(map[string]HAProxyNodeStat)
+	for _, line := range strings.Split(csvText, "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		cols := strings.Split(line, ",")
+		// HAProxy CSV: 0=pxname, 1=svname, 4=scur, 17=status
+		if len(cols) < 18 {
+			continue
+		}
+		if cols[0] == "postgres_primary" && (cols[1] == "pg-a" || cols[1] == "pg-b") {
+			scur, _ := strconv.Atoi(cols[4])
+			res[cols[1]] = HAProxyNodeStat{
+				ActiveConns: scur,
+				Status:      cols[17],
+			}
+		}
+	}
+	return res
 }
 
 func (s *Supervisor) QueryReplicationInfo(ctx context.Context, primaryPort int) models.ReplicationInfo {

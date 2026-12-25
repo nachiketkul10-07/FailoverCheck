@@ -71,25 +71,34 @@ func (o *Orchestrator) StartRun(req models.RunRequest) (*models.TestRun, int, st
 
 	opts := validateOptions(sc, req.Options)
 
+	// Atomic lifecycle lock shared with recovery and timing updates
+	if !o.mgr.TryLockLifecycle() {
+		return nil, 409, "lifecycle_busy", "Another experiment, recovery, or timing operation holds the cluster lifecycle lock"
+	}
+
 	st, reason := o.mgr.State()
 	if st != models.ClusterReady {
+		o.mgr.UnlockLifecycle()
 		return nil, 503, "cluster_not_ready", fmt.Sprintf("Cluster is %s: %s", st, reason)
 	}
 
 	mem := o.mgr.Supervisor().ReadMemoryMetrics()
 	if mem.LimitBytes > 0 && mem.HeadroomMB < float64(o.cfg.MinMemoryHeadroomMB) {
+		o.mgr.UnlockLifecycle()
 		return nil, 503, "insufficient_headroom", fmt.Sprintf("Memory headroom %.1f MB is below minimum %d MB", mem.HeadroomMB, o.cfg.MinMemoryHeadroomMB)
 	}
 
 	o.mu.Lock()
 	if o.activeID != "" {
 		o.mu.Unlock()
+		o.mgr.UnlockLifecycle()
 		return nil, 409, "run_in_progress", "Another failover test is already executing; only one global run is permitted"
 	}
 	if !o.lastEnded.IsZero() {
 		rem := time.Duration(o.cfg.CooldownSeconds)*time.Second - time.Since(o.lastEnded)
 		if rem > 0 {
 			o.mu.Unlock()
+			o.mgr.UnlockLifecycle()
 			return nil, 429, "cooldown_active", fmt.Sprintf("Cooldown active; please wait %d seconds before starting another run", int(rem.Seconds())+1)
 		}
 	}
@@ -221,8 +230,18 @@ func (o *Orchestrator) Metrics() models.MetricsSummary {
 	return m
 }
 
+type stageTimings struct {
+	faultAt       time.Time
+	detectionMs   int64
+	electionMs    int64
+	promotionMs   int64
+	haproxyMs     int64
+	rejoinMs      int64
+	leaseOrFenced bool
+}
+
 func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc models.Scenario) {
-	o.mgr.LockLifecycle()
+	// lifecycleMu was acquired by StartRun
 	defer o.mgr.UnlockLifecycle()
 
 	sup := o.mgr.Supervisor()
@@ -302,31 +321,28 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 	}
 
 	// 3. Fault Injection + Scenario Execution
-	faultStart := time.Now()
-	wl.MarkFaultInjected(faultStart)
 	wl.SetPhase(models.RunFaultInjection)
-
-	var rejoinMs int64
-	leaseExpiredOrFenced := true
+	var st stageTimings
 
 	switch sc.ID {
 	case "fc-01-primary-crash":
-		var rMs int64
-		rMs, err = o.runPrimaryCrash(ctx, run, wl, origLeader, origReplica, faultStart)
-		rejoinMs = rMs
+		st, err = o.runPrimaryCrash(ctx, run, wl, origLeader, origReplica)
 	case "fc-02-planned-switchover":
-		err = o.runPlannedSwitchover(ctx, run, wl, origLeader, origReplica, faultStart)
+		st, err = o.runPlannedSwitchover(ctx, run, wl, origLeader, origReplica, topoBefore.Replication.LagBytes)
 	case "fc-03-network-interruption", "fc-05-tx-uncertainty":
-		err = o.runNetworkInterruption(ctx, run, wl)
+		st, err = o.runNetworkInterruption(ctx, run, wl)
 	case "fc-04-network-latency":
-		err = o.runNetworkLatency(ctx, run, wl)
+		st, err = o.runNetworkLatency(ctx, run, wl)
 	case "fc-06-replication-health":
+		st.faultAt = time.Now().UTC()
+		wl.MarkFaultInjected(st.faultAt)
+		st.leaseOrFenced = true
 		o.setState(run, models.RunRecoveryVerification)
 		wl.SetPhase(models.RunRecoveryVerification)
 		o.emit(run, models.RunRecoveryVerification, "replication_sampled", "postgresql", origLeader, "Observing streaming WAL replication and reader/writer routing", nil)
 		sleepCtx(ctx, time.Duration(run.Options.DurationSec-2)*time.Second)
 	case "fc-07-dcs-isolation":
-		err = o.runDCSIsolation(ctx, run, wl, origLeader, faultStart)
+		st, err = o.runDCSIsolation(ctx, run, wl, origLeader, origReplica)
 	}
 
 	if err != nil {
@@ -349,19 +365,25 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 		o.failRun(run, "sql_verification_failed", fmt.Errorf("post-recovery SQL check failed (port=%d, in_recovery=%v, err=%v)", servedPort, inRec, err))
 		return
 	}
-	firstReadMs := time.Since(faultStart).Milliseconds()
-
-	// Verify reader endpoint (:6433) routes to standby & rejects writes
-	readerPort, readerRO, _ := o.mgr.VerifyReaderReadOnly(ctx)
-	poolMetrics := o.mgr.PoolMetrics(ctx)
-	poolMetrics.ReaderWriteRejected = readerRO
-	if readerPort > 0 {
-		poolMetrics.ReaderPort = readerPort
+	firstReadMs := time.Since(st.faultAt).Milliseconds()
+	if firstReadMs < 0 {
+		firstReadMs = 0
 	}
 
-	// Probe both PostgreSQL ports directly to verify at-most-one writable primary
-	inRecA, wA, errA := sup.ProbeNodeWritable(ctx, 5432)
-	inRecB, wB, errB := sup.ProbeNodeWritable(ctx, 5433)
+	// Enforce reader (:6433) verification (only SQLSTATE 25006 passes)
+	readerPort, readerRO, readerErr := o.mgr.VerifyReaderReadOnly(ctx)
+	if readerErr != nil || !readerRO {
+		o.failRun(run, "reader_verification_failed", fmt.Errorf("standby reader verification failed: %v", readerErr))
+		return
+	}
+	poolMetrics := o.mgr.PoolMetrics(ctx)
+	poolMetrics.ReaderWriteRejected = readerRO
+	poolMetrics.ReaderPort = readerPort
+	poolMetrics.ReaderHealthy = true
+
+	// Probe both PostgreSQL ports directly to verify at-most-one writable primary & standby write rejection
+	_, wA, errA := sup.ProbeNodeWritable(ctx, 5432)
+	_, wB, errB := sup.ProbeNodeWritable(ctx, 5433)
 	writableCount := 0
 	if errA == nil && wA {
 		writableCount++
@@ -369,24 +391,30 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 	if errB == nil && wB {
 		writableCount++
 	}
-	demotedTested := false
-	demotedRejected := false
-	if run.PromotedLeader != "" {
-		demotedTested = true
-		if run.PromotedLeader == "pg-b" && errA == nil && inRecA && !wA {
-			demotedRejected = true
-		} else if run.PromotedLeader == "pg-a" && errB == nil && inRecB && !wB {
-			demotedRejected = true
-		}
+
+	topoAfter := sup.CurrentTopology(ctx)
+	standbyPort := 5433
+	if topoAfter.PostgresA.Role == "replica" {
+		standbyPort = 5432
 	}
+	demotedRejected, demoteErr := sup.ProbeNodeWriteRejected(ctx, standbyPort)
+	demotedTested := (demoteErr == nil)
 
 	res := wl.ReconcileAndTestDuplicates(ctx)
-	var recoveryMs int64
-	if res.FirstRecoveryWriteAt != nil {
-		recoveryMs = res.FirstRecoveryWriteAt.Sub(faultStart).Milliseconds()
-		if recoveryMs < 0 {
-			recoveryMs = 0
+
+	var firstWriteMs int64
+	if res.FirstRecoveryWriteAt != nil && !st.faultAt.IsZero() {
+		firstWriteMs = res.FirstRecoveryWriteAt.Sub(st.faultAt).Milliseconds()
+		if firstWriteMs < 0 {
+			firstWriteMs = 0
 		}
+	} else {
+		firstWriteMs = firstReadMs
+	}
+
+	detectionMs := st.detectionMs
+	if detectionMs == 0 && res.FirstFailureAfterAt != nil && !st.faultAt.IsZero() {
+		detectionMs = res.FirstFailureAfterAt.Sub(st.faultAt).Milliseconds()
 	}
 
 	availPct := 100.0
@@ -394,8 +422,17 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 		availPct = float64(res.ConfirmedWrites) / float64(res.TotalRequests) * 100.0
 	}
 
-	topoAfter := sup.CurrentTopology(ctx)
 	consistency := verify.CheckKeyedRegisterHistory(res.Traces)
+
+	rpoStatus := "unavailable"
+	var estRPOMs *int64
+	if res.AcknowledgedLost > 0 {
+		rpoStatus = "data_loss_observed"
+	} else if res.AcknowledgedRecovered > 0 && topoBefore.Replication.LagBytes == 0 {
+		rpoStatus = "zero_observed"
+		z := int64(0)
+		estRPOMs = &z
+	}
 
 	o.mu.Lock()
 	run.TotalRequests = res.TotalRequests
@@ -403,7 +440,7 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 	run.P50LatencyMs = res.P50LatencyMs
 	run.P95LatencyMs = res.P95LatencyMs
 	run.P99LatencyMs = res.P99LatencyMs
-	run.RecoveryDurationMs = recoveryMs
+	run.RecoveryDurationMs = firstWriteMs
 	run.HAProxyRoutedPort = servedPort
 	run.SQLVerified = true
 	run.Transactions = wl.ToTransactionSummary(res)
@@ -417,17 +454,17 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 		run.CleanupStatus = "degraded"
 	}
 	run.RTO = &models.RTOBreakdown{
-		FailureDetectedMs: run.ElectionDurationMs,
-		ElectionMs:        run.ElectionDurationMs,
-		PromotionMs:       run.ElectionDurationMs,
-		HAProxyRecoveryMs: recoveryMs,
+		FailureDetectedMs: detectionMs,
+		ElectionMs:        st.electionMs,
+		PromotionMs:       st.promotionMs,
+		HAProxyRecoveryMs: st.haproxyMs,
 		FirstSQLReadMs:    firstReadMs,
-		FirstSQLWriteMs:   recoveryMs,
-		PoolRecoveryMs:    recoveryMs,
-		RejoinMs:          rejoinMs,
-		TotalRTOMs:        recoveryMs,
+		FirstSQLWriteMs:   firstWriteMs,
+		PoolRecoveryMs:    firstWriteMs,
+		RejoinMs:          st.rejoinMs,
+		TotalRTOMs:        firstWriteMs,
 		AvailabilityPct:   availPct,
-		MeasurementWindow: fmt.Sprintf("%s to %s", run.StartedAt.Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339)),
+		MeasurementWindow: fmt.Sprintf("%s to %s", st.faultAt.Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339)),
 	}
 	run.RPO = &models.RPOAnalysis{
 		ReplicationMode:             "asynchronous WAL streaming",
@@ -435,24 +472,52 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 		AcknowledgedWritesRecovered: res.AcknowledgedRecovered,
 		UncertainReconciledCommit:   res.UncertainCommitted,
 		UncertainReconciledAbsent:   res.UncertainRolledBack,
-		EstimatedRPOMs:              0,
-		Note:                        "Asynchronous replication can lose acknowledged writes if the primary crashes before WAL reaches the standby.",
+		EstimatedRPOMs:              estRPOMs,
+		EstimatedRPOStatus:          rpoStatus,
+		Note:                        "Asynchronous replication can lose acknowledged writes if the primary crashes before WAL reaches the standby; estimated_rpo_ms is omitted when unmeasurable.",
 	}
+
+	// Evaluate invariants BEFORE setting completed
 	run.Invariants = verify.EvaluateSafetyInvariants(verify.InvariantInput{
 		Run:                    run,
 		WritableCountPost:      writableCount,
 		DemotedWriteRejected:   demotedRejected,
 		DemotedNodeTested:      demotedTested,
 		HAProxyRoutedToReplica: false,
-		LeaseExpiredOrFenced:   leaseExpiredOrFenced,
-		ReaderVerified:         poolMetrics.ReaderHealthy,
+		LeaseExpiredOrFenced:   st.leaseOrFenced,
+		ReaderVerified:         poolMetrics.ReaderHealthy && poolMetrics.ReaderWriteRejected,
+	})
+	allInvsPass := true
+	for _, inv := range run.Invariants {
+		if inv.ID != "INV-8" && !inv.Passed {
+			allInvsPass = false
+			break
+		}
+	}
+	o.mu.Unlock()
+
+	if !allInvsPass || !consistency.Valid {
+		o.failRun(run, "safety_invariant_failed", fmt.Errorf("safety invariant or consistency check failed"))
+		return
+	}
+
+	o.emit(run, models.RunRecoveryVerification, "sql_verified", "haproxy", run.PromotedLeader, fmt.Sprintf("Verified SQL write on :%d, reader :%d (25006=%v), confirmed=%d, failed=%d, dup_blocked=%d", servedPort, poolMetrics.ReaderPort, readerRO, res.ConfirmedWrites, res.FailedRequests, res.DuplicateBlockedCount), nil)
+
+	o.setState(run, models.RunCompleted)
+	// Re-evaluate INV-8 now that State == completed
+	o.mu.Lock()
+	run.Invariants = verify.EvaluateSafetyInvariants(verify.InvariantInput{
+		Run:                    run,
+		WritableCountPost:      writableCount,
+		DemotedWriteRejected:   demotedRejected,
+		DemotedNodeTested:      demotedTested,
+		HAProxyRoutedToReplica: false,
+		LeaseExpiredOrFenced:   st.leaseOrFenced,
+		ReaderVerified:         poolMetrics.ReaderHealthy && poolMetrics.ReaderWriteRejected,
 	})
 	o.mu.Unlock()
 
-	o.emit(run, models.RunRecoveryVerification, "sql_verified", "haproxy", run.PromotedLeader, fmt.Sprintf("Verified SQL write on :%d, reader :%d (ro=%v), confirmed=%d, failed=%d, dup_blocked=%d", servedPort, poolMetrics.ReaderPort, readerRO, res.ConfirmedWrites, res.FailedRequests, res.DuplicateBlockedCount), nil)
-
-	o.setState(run, models.RunCompleted)
-	o.emit(run, models.RunCompleted, "run_completed", "orchestrator", "", fmt.Sprintf("Scenario %s completed; RTO=%dms, availability=%.1f%%, invariants=%d/8", sc.Code, recoveryMs, availPct, countPassed(run.Invariants)), nil)
+	o.emit(run, models.RunCompleted, "run_completed", "orchestrator", "", fmt.Sprintf("Scenario %s completed; RTO=%dms, availability=%.1f%%, invariants=%d/8", sc.Code, firstWriteMs, availPct, countPassed(run.Invariants)), nil)
 }
 
 func countPassed(invs []models.SafetyInvariantResult) int {
@@ -465,13 +530,20 @@ func countPassed(invs []models.SafetyInvariantResult) int {
 	return n
 }
 
-func (o *Orchestrator) runPrimaryCrash(ctx context.Context, run *models.TestRun, wl *workload.Runner, origLeader, origReplica string, faultStart time.Time) (int64, error) {
+func (o *Orchestrator) runPrimaryCrash(ctx context.Context, run *models.TestRun, wl *workload.Runner, origLeader, origReplica string) (stageTimings, error) {
+	var st stageTimings
 	sup := o.mgr.Supervisor()
 	o.setState(run, models.RunFaultInjection)
 	if err := sup.KillPrimaryProcessGroup(origLeader); err != nil {
-		return 0, err
+		return st, err
 	}
+	st.faultAt = time.Now().UTC()
+	wl.MarkFaultInjected(st.faultAt)
 	o.emit(run, models.RunFaultInjection, "primary_killed", "s6", origLeader, fmt.Sprintf("Terminated primary process group %s (SIGKILL) with auto-restart suppressed", origLeader), nil)
+
+	// Confirm old leader is down/fenced before promotion
+	_, oldPg := sup.CheckPatroni(ctx, origLeader)
+	oldFenced := oldPg.Status != "healthy" || oldPg.Role != "primary"
 
 	o.setState(run, models.RunElection)
 	wl.SetPhase(models.RunElection)
@@ -481,30 +553,43 @@ func (o *Orchestrator) runPrimaryCrash(ctx context.Context, run *models.TestRun,
 	promoted := false
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
-			return 0, ctx.Err()
+			return st, ctx.Err()
 		}
 		_, pg := sup.CheckPatroni(ctx, origReplica)
 		if pg.Status == "healthy" && pg.Role == "primary" {
 			promoted = true
 			break
 		}
-		sleepCtx(ctx, 400*time.Millisecond)
+		sleepCtx(ctx, 300*time.Millisecond)
 	}
 	if !promoted {
-		return 0, fmt.Errorf("replica %s did not promote within 30s", origReplica)
+		return st, fmt.Errorf("replica %s did not promote within 30s", origReplica)
 	}
 
-	elecMs := time.Since(faultStart).Milliseconds()
+	st.electionMs = time.Since(st.faultAt).Milliseconds()
+	st.promotionMs = st.electionMs
+	st.leaseOrFenced = oldFenced
+
 	o.mu.Lock()
 	run.PromotedLeader = origReplica
-	run.ElectionDurationMs = elecMs
+	run.ElectionDurationMs = st.electionMs
 	o.mu.Unlock()
 
 	o.setState(run, models.RunPromotion)
-	o.emit(run, models.RunPromotion, "replica_promoted", "patroni", origReplica, fmt.Sprintf("Patroni promoted %s to primary in %dms", origReplica, elecMs), nil)
+	o.emit(run, models.RunPromotion, "replica_promoted", "patroni", origReplica, fmt.Sprintf("Patroni promoted %s to primary in %dms", origReplica, st.promotionMs), nil)
 
 	o.setState(run, models.RunRoutingVerification)
-	o.emit(run, models.RunRoutingVerification, "haproxy_verified", "haproxy", origReplica, fmt.Sprintf("HAProxy routed primary traffic to %s", origReplica), nil)
+	haDeadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(haDeadline) {
+		if stats, err := sup.QueryHAProxyPrimaryStats(ctx); err == nil {
+			if stats[origReplica].Status == "UP" && stats[origLeader].Status != "UP" {
+				st.haproxyMs = time.Since(st.faultAt).Milliseconds()
+				break
+			}
+		}
+		sleepCtx(ctx, 250*time.Millisecond)
+	}
+	o.emit(run, models.RunRoutingVerification, "haproxy_verified", "haproxy", origReplica, fmt.Sprintf("HAProxy routed primary traffic to %s (%dms)", origReplica, st.haproxyMs), nil)
 
 	o.setState(run, models.RunRejoin)
 	wl.SetPhase(models.RunRejoin)
@@ -514,13 +599,13 @@ func (o *Orchestrator) runPrimaryCrash(ctx context.Context, run *models.TestRun,
 		svc = "patroni-b"
 	}
 	if err := sup.StartService(svc); err != nil {
-		return 0, fmt.Errorf("restart %s for rejoin: %w", svc, err)
+		return st, fmt.Errorf("restart %s for rejoin: %w", svc, err)
 	}
 	rejoinDeadline := time.Now().Add(35 * time.Second)
 	rejoined := false
 	for time.Now().Before(rejoinDeadline) {
 		if ctx.Err() != nil {
-			return 0, ctx.Err()
+			return st, ctx.Err()
 		}
 		topo := sup.CurrentTopology(ctx)
 		oldNode := topo.PostgresA
@@ -534,22 +619,47 @@ func (o *Orchestrator) runPrimaryCrash(ctx context.Context, run *models.TestRun,
 		sleepCtx(ctx, 500*time.Millisecond)
 	}
 	if !rejoined {
-		return 0, fmt.Errorf("old primary %s did not rejoin as streaming replica within 35s", origLeader)
+		return st, fmt.Errorf("old primary %s did not rejoin as streaming replica within 35s", origLeader)
 	}
-	rejoinMs := time.Since(rejoinStart).Milliseconds()
-	o.emit(run, models.RunRejoin, "rejoin_verified", "patroni", origLeader, fmt.Sprintf("Old primary %s safely rejoined as streaming replica in %dms", origLeader, rejoinMs), nil)
-	return rejoinMs, nil
+	st.rejoinMs = time.Since(rejoinStart).Milliseconds()
+	o.emit(run, models.RunRejoin, "rejoin_verified", "patroni", origLeader, fmt.Sprintf("Old primary %s safely rejoined as streaming replica in %dms", origLeader, st.rejoinMs), nil)
+	return st, nil
 }
 
-func (o *Orchestrator) runPlannedSwitchover(ctx context.Context, run *models.TestRun, wl *workload.Runner, origLeader, origReplica string, faultStart time.Time) error {
+func (o *Orchestrator) runPlannedSwitchover(ctx context.Context, run *models.TestRun, wl *workload.Runner, origLeader, origReplica string, lagBytes int64) (stageTimings, error) {
+	var st stageTimings
 	sup := o.mgr.Supervisor()
+	if lagBytes > 1048576 {
+		return st, fmt.Errorf("replication lag %d bytes exceeds switchover limit", lagBytes)
+	}
+
 	o.setState(run, models.RunFaultInjection)
-	o.emit(run, models.RunFaultInjection, "drain_started", "haproxy", origLeader, "Starting 2s bounded pre-switchover connection drain window", nil)
-	sleepCtx(ctx, 2*time.Second)
+	beforeStats, _ := sup.QueryHAProxyPrimaryStats(ctx)
+	wl.PauseWrites()
+
+	drained := false
+	drainDeadline := time.Now().Add(5 * time.Second)
+	var finalScur int
+	for time.Now().Before(drainDeadline) {
+		stats, err := sup.QueryHAProxyPrimaryStats(ctx)
+		if err == nil {
+			finalScur = stats[origLeader].ActiveConns
+			if finalScur <= 1 {
+				drained = true
+				break
+			}
+		}
+		sleepCtx(ctx, 250*time.Millisecond)
+	}
+	o.emit(run, models.RunFaultInjection, "drain_completed", "haproxy", origLeader, fmt.Sprintf("Drained new writes on %s (initial_scur=%d -> final_scur=%d, drained=%v)", origLeader, beforeStats[origLeader].ActiveConns, finalScur, drained), nil)
 
 	if err := sup.TriggerSwitchover(ctx, origLeader, origReplica); err != nil {
-		return err
+		wl.ResumeWrites()
+		return st, err
 	}
+	st.faultAt = time.Now().UTC()
+	wl.MarkFaultInjected(st.faultAt)
+	wl.ResumeWrites()
 	o.emit(run, models.RunFaultInjection, "switchover_triggered", "patroni", origLeader, fmt.Sprintf("Triggered planned Patroni switchover %s -> %s", origLeader, origReplica), nil)
 
 	o.setState(run, models.RunPromotion)
@@ -559,38 +669,47 @@ func (o *Orchestrator) runPlannedSwitchover(ctx context.Context, run *models.Tes
 		topo := sup.CurrentTopology(ctx)
 		newLeader, _, err := identifyRoles(topo)
 		if err == nil && newLeader == origReplica && topo.Replication.Healthy {
-			elecMs := time.Since(faultStart).Milliseconds()
+			st.electionMs = time.Since(st.faultAt).Milliseconds()
+			st.promotionMs = st.electionMs
+			st.haproxyMs = st.electionMs
+			st.leaseOrFenced = true
 			o.mu.Lock()
 			run.PromotedLeader = origReplica
-			run.ElectionDurationMs = elecMs
+			run.ElectionDurationMs = st.electionMs
 			o.mu.Unlock()
-			o.emit(run, models.RunPromotion, "switchover_completed", "patroni", origReplica, fmt.Sprintf("Switched primary to %s in %dms with streaming replica %s", origReplica, elecMs, origLeader), nil)
-			return nil
+			o.emit(run, models.RunPromotion, "switchover_completed", "patroni", origReplica, fmt.Sprintf("Switched primary to %s in %dms with streaming replica %s", origReplica, st.promotionMs, origLeader), nil)
+			return st, nil
 		}
-		sleepCtx(ctx, 400*time.Millisecond)
+		sleepCtx(ctx, 300*time.Millisecond)
 	}
-	return fmt.Errorf("planned switchover to %s did not complete within 25s", origReplica)
+	return st, fmt.Errorf("planned switchover to %s did not complete within 25s", origReplica)
 }
 
-func (o *Orchestrator) runNetworkInterruption(ctx context.Context, run *models.TestRun, wl *workload.Runner) error {
+func (o *Orchestrator) runNetworkInterruption(ctx context.Context, run *models.TestRun, wl *workload.Runner) (stageTimings, error) {
+	var st stageTimings
 	sup := o.mgr.Supervisor()
 	o.setState(run, models.RunFaultInjection)
 	if err := sup.DisableToxiproxy(ctx); err != nil {
-		return err
+		return st, err
 	}
+	st.faultAt = time.Now().UTC()
+	wl.MarkFaultInjected(st.faultAt)
+	st.leaseOrFenced = true
 	o.emit(run, models.RunFaultInjection, "toxiproxy_disabled", "toxiproxy", "", "Disabled Toxiproxy :15432 to sever active TCP connections", nil)
 	sleepCtx(ctx, 3*time.Second)
 
 	o.setState(run, models.RunRoutingVerification)
 	wl.SetPhase(models.RunRoutingVerification)
 	if err := sup.EnableToxiproxy(ctx); err != nil {
-		return err
+		return st, err
 	}
+	st.haproxyMs = time.Since(st.faultAt).Milliseconds()
 	o.emit(run, models.RunRoutingVerification, "toxiproxy_enabled", "toxiproxy", "", "Re-enabled Toxiproxy :15432; observing pgxpool reconnection", nil)
-	return nil
+	return st, nil
 }
 
-func (o *Orchestrator) runNetworkLatency(ctx context.Context, run *models.TestRun, wl *workload.Runner) error {
+func (o *Orchestrator) runNetworkLatency(ctx context.Context, run *models.TestRun, wl *workload.Runner) (stageTimings, error) {
+	var st stageTimings
 	sup := o.mgr.Supervisor()
 	lat := run.Options.LatencyMs
 	if lat <= 0 {
@@ -598,40 +717,77 @@ func (o *Orchestrator) runNetworkLatency(ctx context.Context, run *models.TestRu
 	}
 	o.setState(run, models.RunFaultInjection)
 	if err := sup.AddLatencyToxic(ctx, lat); err != nil {
-		return err
+		return st, err
 	}
+	st.faultAt = time.Now().UTC()
+	wl.MarkFaultInjected(st.faultAt)
+	st.leaseOrFenced = true
 	o.emit(run, models.RunFaultInjection, "latency_injected", "toxiproxy", "", fmt.Sprintf("Injected %dms downstream latency via Toxiproxy", lat), nil)
 	sleepCtx(ctx, time.Duration(run.Options.DurationSec-4)*time.Second)
 
 	o.setState(run, models.RunRoutingVerification)
 	wl.SetPhase(models.RunRoutingVerification)
 	_ = sup.ClearToxics(ctx)
+	st.haproxyMs = time.Since(st.faultAt).Milliseconds()
 	o.emit(run, models.RunRoutingVerification, "latency_cleared", "toxiproxy", "", "Cleared Toxiproxy latency toxic", nil)
-	return nil
+	return st, nil
 }
 
-func (o *Orchestrator) runDCSIsolation(ctx context.Context, run *models.TestRun, wl *workload.Runner, origLeader string, faultStart time.Time) error {
+func (o *Orchestrator) runDCSIsolation(ctx context.Context, run *models.TestRun, wl *workload.Runner, origLeader, origReplica string) (stageTimings, error) {
+	var st stageTimings
 	sup := o.mgr.Supervisor()
 	o.setState(run, models.RunFaultInjection)
 	if err := sup.DisableDCSProxy(ctx); err != nil {
-		return err
+		return st, err
 	}
+	st.faultAt = time.Now().UTC()
+	wl.MarkFaultInjected(st.faultAt)
 	o.emit(run, models.RunFaultInjection, "dcs_isolated", "toxiproxy-dcs", origLeader, "Disabled Toxiproxy DCS proxy (:12379 -> :2379); Patroni cannot renew etcd leader lock", nil)
 
-	// Observe Patroni self-fencing over ~12s (exceeds 10s TTL)
-	sleepCtx(ctx, 12*time.Second)
-
-	port := 5432
+	leaderPort := 5432
+	repPort := 5433
 	if origLeader == "pg-b" {
-		port = 5433
+		leaderPort = 5433
+		repPort = 5432
 	}
-	inRec, writable, _ := sup.ProbeNodeWritable(ctx, port)
-	o.emit(run, models.RunElection, "self_fencing_observed", "patroni", origLeader, fmt.Sprintf("During DCS isolation: %s in_recovery=%v writable=%v (single-member etcd; no quorum promotion possible)", origLeader, inRec, writable), nil)
+
+	// Poll up to 16s for actual Patroni self-fencing (leader demotes to read-only)
+	selfFenced := false
+	var lastProbeErr error
+	fenceDeadline := time.Now().Add(16 * time.Second)
+	for time.Now().Before(fenceDeadline) {
+		inRec, writable, err := sup.ProbeNodeWritable(ctx, leaderPort)
+		if err != nil {
+			lastProbeErr = err
+		} else if inRec && !writable {
+			selfFenced = true
+			st.detectionMs = time.Since(st.faultAt).Milliseconds()
+			break
+		}
+		sleepCtx(ctx, 500*time.Millisecond)
+	}
+	if !selfFenced {
+		_ = sup.EnableDCSProxy(ctx)
+		if lastProbeErr != nil {
+			return st, fmt.Errorf("DCS self-fencing probe failed on %s (:%d): %w", origLeader, leaderPort, lastProbeErr)
+		}
+		return st, fmt.Errorf("self-fencing NOT observed: %s (:%d) remained writable during DCS isolation", origLeader, leaderPort)
+	}
+
+	// Also verify replica did NOT promote during DCS isolation
+	_, repWritable, repErr := sup.ProbeNodeWritable(ctx, repPort)
+	if repErr == nil && repWritable {
+		_ = sup.EnableDCSProxy(ctx)
+		return st, fmt.Errorf("safety violation: replica %s (:%d) became writable during DCS isolation", origReplica, repPort)
+	}
+
+	st.leaseOrFenced = true
+	o.emit(run, models.RunElection, "self_fencing_observed", "patroni", origLeader, fmt.Sprintf("Confirmed self-fencing in %dms: %s (:%d) demoted to read-only and %s remained non-writable", st.detectionMs, origLeader, leaderPort, origReplica), nil)
 
 	o.setState(run, models.RunRoutingVerification)
 	wl.SetPhase(models.RunRoutingVerification)
 	if err := sup.EnableDCSProxy(ctx); err != nil {
-		return err
+		return st, err
 	}
 	o.emit(run, models.RunRoutingVerification, "dcs_restored", "toxiproxy-dcs", origLeader, "Restored Toxiproxy DCS proxy (:12379); waiting for cluster recovery", nil)
 
@@ -639,15 +795,17 @@ func (o *Orchestrator) runDCSIsolation(ctx context.Context, run *models.TestRun,
 	for time.Now().Before(deadline) {
 		topo := sup.CurrentTopology(ctx)
 		if leader, _, err := identifyRoles(topo); err == nil && topo.Replication.Healthy {
+			st.electionMs = time.Since(st.faultAt).Milliseconds()
+			st.haproxyMs = st.electionMs
 			o.mu.Lock()
 			run.PromotedLeader = leader
-			run.ElectionDurationMs = time.Since(faultStart).Milliseconds()
+			run.ElectionDurationMs = st.electionMs
 			o.mu.Unlock()
-			return nil
+			return st, nil
 		}
 		sleepCtx(ctx, 500*time.Millisecond)
 	}
-	return fmt.Errorf("cluster did not recover within 25s after DCS restoration")
+	return st, fmt.Errorf("cluster did not recover within 25s after DCS restoration")
 }
 
 func identifyRoles(topo models.ClusterTopology) (leader string, replica string, err error) {

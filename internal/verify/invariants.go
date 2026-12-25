@@ -49,18 +49,15 @@ func EvaluateSafetyInvariants(in InvariantInput) []models.SafetyInvariantResult 
 		Sources:  []string{"patroni:/patroni", "etcd:/health"},
 	})
 
-	// 3. Demoted node cannot continue accepting successful application writes
-	inv3Pass := !in.DemotedNodeTested || in.DemotedWriteRejected
-	inv3Ev := "No demotion write probe needed"
-	if in.DemotedNodeTested {
-		inv3Ev = fmt.Sprintf("Demoted/standby node write-rejection verified=%v", in.DemotedWriteRejected)
-	}
+	// 3. Demoted / standby node cannot continue accepting successful application writes
+	inv3Pass := in.DemotedNodeTested && in.DemotedWriteRejected && in.ReaderVerified
+	inv3Ev := fmt.Sprintf("Standby write-rejection tested=%v rejected(25006)=%v, HAProxy reader verified=%v", in.DemotedNodeTested, in.DemotedWriteRejected, in.ReaderVerified)
 	results = append(results, models.SafetyInvariantResult{
 		ID:       "INV-3",
-		Name:     "Demoted node rejects writes",
+		Name:     "Standby/demoted node rejects writes",
 		Passed:   inv3Pass,
 		Evidence: inv3Ev,
-		Sources:  []string{"postgresql:read_only_probe", "haproxy:6433"},
+		Sources:  []string{"postgresql:read_only_probe(25006)", "haproxy:6433"},
 	})
 
 	// 4. HAProxy must not route new write connections to a replica
@@ -112,13 +109,13 @@ func EvaluateSafetyInvariants(in InvariantInput) []models.SafetyInvariantResult 
 		Sources:  []string{"postgresql:pg_stat_replication", "patroni:/patroni"},
 	})
 
-	// 8. Unsuccessful experiment must not be marked completed
-	inv8Pass := r.State != models.RunCompleted || (r.SQLVerified && inv1Pass && inv4Pass)
+	// 8. Unsuccessful experiment must not be marked completed; all 7 safety invariants must hold
+	inv8Pass := r.State != models.RunCompleted || (r.SQLVerified && inv1Pass && inv2Pass && inv3Pass && inv4Pass && inv5Pass && inv6Pass && inv7Pass)
 	results = append(results, models.SafetyInvariantResult{
 		ID:       "INV-8",
 		Name:     "Truthful terminal run state",
 		Passed:   inv8Pass,
-		Evidence: fmt.Sprintf("state=%s, sql_verified=%v", r.State, r.SQLVerified),
+		Evidence: fmt.Sprintf("state=%s, sql_verified=%v, inv1..7=%v", r.State, r.SQLVerified, inv1Pass && inv2Pass && inv3Pass && inv4Pass && inv5Pass && inv6Pass && inv7Pass),
 		Sources:  []string{"orchestrator:state_machine"},
 	})
 

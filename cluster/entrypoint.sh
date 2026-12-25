@@ -40,7 +40,7 @@ exec /usr/local/bin/etcd \
   --name etcd0 \
   --data-dir /var/lib/etcd \
   --listen-client-urls http://127.0.0.1:2379 \
-  --advertise-client-urls http://127.0.0.1:2379 \
+  --advertise-client-urls http://127.0.0.1:12379 \
   --listen-peer-urls http://127.0.0.1:2380 \
   --initial-advertise-peer-urls http://127.0.0.1:2380 \
   --initial-cluster etcd0=http://127.0.0.1:2380 \

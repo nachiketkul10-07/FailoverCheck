@@ -48,6 +48,10 @@ func (m *Manager) LockLifecycle() {
 	m.lifecycleMu.Lock()
 }
 
+func (m *Manager) TryLockLifecycle() bool {
+	return m.lifecycleMu.TryLock()
+}
+
 func (m *Manager) UnlockLifecycle() {
 	m.lifecycleMu.Unlock()
 }
@@ -115,20 +119,20 @@ func (m *Manager) VerifyReaderReadOnly(ctx context.Context) (port int, readOnlyR
 	}
 	var inRec bool
 	if err := rp.QueryRow(ctx, "SELECT inet_server_port(), pg_is_in_recovery()").Scan(&port, &inRec); err != nil {
-		return 0, false, err
+		return 0, false, fmt.Errorf("reader recovery probe failed: %w", err)
 	}
 	if !inRec {
 		return port, false, fmt.Errorf("reader endpoint :%d routed to primary instead of standby", port)
 	}
 	_, wErr := rp.Exec(ctx, "CREATE TEMP TABLE _fc_ro_probe(x int)")
+	if wErr == nil {
+		return port, false, fmt.Errorf("expected SQLSTATE 25006 read-only rejection on standby :%d, but write succeeded", port)
+	}
 	var pgErr *pgconn.PgError
 	if errors.As(wErr, &pgErr) && pgErr.Code == "25006" {
 		return port, true, nil
 	}
-	if wErr != nil {
-		return port, true, nil
-	}
-	return port, false, fmt.Errorf("expected read-only rejection on standby :%d", port)
+	return port, false, fmt.Errorf("reader write probe failed with non-25006 error on :%d: %w", port, wErr)
 }
 
 func (m *Manager) BootstrapAsync(ctx context.Context) {

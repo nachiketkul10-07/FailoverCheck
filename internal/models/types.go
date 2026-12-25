@@ -278,7 +278,8 @@ type RPOAnalysis struct {
 	AcknowledgedWritesRecovered int    `json:"acknowledged_writes_recovered"`
 	UncertainReconciledCommit   int    `json:"uncertain_reconciled_committed"`
 	UncertainReconciledAbsent   int    `json:"uncertain_reconciled_absent"`
-	EstimatedRPOMs              int64  `json:"estimated_rpo_ms"`
+	EstimatedRPOMs              *int64 `json:"estimated_rpo_ms,omitempty"`
+	EstimatedRPOStatus          string `json:"estimated_rpo_status"`
 	Note                        string `json:"note"`
 }
 

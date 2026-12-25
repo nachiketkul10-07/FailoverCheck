@@ -42,7 +42,9 @@ func CheckKeyedRegisterHistory(traces []models.OperationTrace) models.Consistenc
 			res.Violations = append(res.Violations, fmt.Sprintf("op %s completed before invoked", op.OperationID))
 		}
 
-		isCommitted := op.ReconciledOutcome == "confirmed_committed" || op.ReconciledOutcome == "reconciled_committed"
+		isCommitted := op.ReconciledOutcome == "confirmed_committed" ||
+			op.ReconciledOutcome == "reconciled_committed" ||
+			op.ReconciledOutcome == "reconciled_retried_committed"
 		if isCommitted && !op.FinalDBPresent {
 			res.SequentialLegal = false
 			res.Valid = false
