@@ -77,8 +77,9 @@ export function EnvironmentsPage() {
     mutationFn: () => cloudClient.createAgentEnrollment(teamId, activeEnvId, agentName),
     onSuccess: (res) => {
       setAgentName('');
+      const agentCloudUrl = CLOUD_API_URL || window.location.origin;
       setEnrollOutput(
-        `sudo ./install.sh --binary ./fc-agent-linux-amd64 --cloud ${CLOUD_API_URL} --code ${res.enrollment_code}`
+        `sudo ./install.sh --binary ./fc-agent-linux-amd64 --cloud ${agentCloudUrl} --code ${res.enrollment_code}`
       );
       toast.success('Agent enrollment code generated (expires in 24h)');
       void qc.invalidateQueries({ queryKey: ['cloud-agents', teamId] });
