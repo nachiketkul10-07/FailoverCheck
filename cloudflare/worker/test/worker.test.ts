@@ -371,32 +371,37 @@ describe('Job Lifecycle, Lease Races & D1 Artifact Quotas', () => {
     const j2 = ((await c2.json()) as any).job;
     expect(Boolean(j1) !== Boolean(j2)).toBe(true);
 
-    // Expire a-1's lease and let a-2 reclaim it
+    const winnerJob = j1 ?? j2;
+    const winnerAuth = j1 ? 'Bearer fca_a1' : 'Bearer fca_a2';
+    const loserAuth = j1 ? 'Bearer fca_a2' : 'Bearer fca_a1';
+    const loserAgentId = j1 ? 'a-2' : 'a-1';
+
+    // Expire winner's lease and let the other agent reclaim it
     tables.jobs[0].lease_expires_at = past;
-    const reclaimRes = await handleRequest(new Request('https://api.test/api/agent/jobs/claim', { method: 'POST', headers: { Authorization: 'Bearer fca_a2' } }), env);
+    const reclaimRes = await handleRequest(new Request('https://api.test/api/agent/jobs/claim', { method: 'POST', headers: { Authorization: loserAuth } }), env);
     const reclaimed = ((await reclaimRes.json()) as any).job;
     expect(reclaimed.id).toBe('j-race');
-    expect(tables.jobs[0].agent_id).toBe('a-2');
+    expect(tables.jobs[0].agent_id).toBe(loserAgentId);
 
-    // Old agent a-1 tries to upload report after reassignment -> 409, no artifact persisted
+    // Old winner tries to upload report after reassignment -> 409, no artifact persisted
     const staleUp = await handleRequest(new Request('https://api.test/api/agent/jobs/j-race/report/json', {
       method: 'PUT',
-      headers: { Authorization: 'Bearer fca_a1', 'X-Job-Lease': j1.lease_token },
+      headers: { Authorization: winnerAuth, 'X-Job-Lease': winnerJob.lease_token },
       body: '{"ok":false}',
     }), env);
     expect(staleUp.status).toBe(409);
     expect(tables.report_artifacts).toHaveLength(0);
 
-    // New agent a-2 uploads and completes cleanly
+    // Reclaimer uploads and completes cleanly
     const up2 = await handleRequest(new Request('https://api.test/api/agent/jobs/j-race/report/json', {
       method: 'PUT',
-      headers: { Authorization: 'Bearer fca_a2', 'X-Job-Lease': reclaimed.lease_token },
+      headers: { Authorization: loserAuth, 'X-Job-Lease': reclaimed.lease_token },
       body: '{"ok":true}',
     }), env);
     expect(up2.status).toBe(200);
     const comp2 = await handleRequest(new Request('https://api.test/api/agent/jobs/j-race/complete', {
       method: 'POST',
-      headers: { Authorization: 'Bearer fca_a2', 'Content-Type': 'application/json' },
+      headers: { Authorization: loserAuth, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         lease_token: reclaimed.lease_token,
         status: 'passed',
