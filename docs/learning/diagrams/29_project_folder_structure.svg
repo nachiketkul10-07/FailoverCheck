@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 29: Project Folder Structure</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">Where every part of FailoverCheck lives in the repository</text>
+<line x1="500" y1="150.0" x2="270" y2="335.0" stroke="#4F46E5" stroke-width="3"/>
+<polygon points="270,335.0 275.2,325.3 280.6,332.0" fill="#4F46E5"/>
+<line x1="500" y1="150.0" x2="530" y2="335.0" stroke="#059669" stroke-width="3"/>
+<polygon points="530,335.0 524.1,325.7 532.6,324.3" fill="#059669"/>
+<line x1="660.0" y1="190" x2="675.0" y2="270" stroke="#0284C7" stroke-width="3"/>
+<polygon points="675.0,270 668.9,260.8 677.3,259.3" fill="#0284C7"/>
+<line x1="820" y1="150.0" x2="820" y2="335.0" stroke="#D97706" stroke-width="3"/>
+<polygon points="820,335.0 815.7,324.9 824.3,324.9" fill="#D97706"/>
+<line x1="820" y1="150.0" x2="1080" y2="335.0" stroke="#0D9488" stroke-width="3"/>
+<polygon points="1080,335.0 1069.3,332.6 1074.2,325.6" fill="#0D9488"/>
+<rect x="500" y="110" width="320" height="80" rx="10" fill="#F1F5F9" stroke="#64748B" stroke-width="3"/>
+<text x="514" y="138" font-size="15" font-weight="bold" fill="#0F172A">FailoverCheck/</text>
+<text x="514" y="160" font-size="12" fill="#334155">Dockerfile, render.yaml, go.mod, docs</text>
+<rect x="40" y="270" width="230" height="130" rx="10" fill="#E0E7FF" stroke="#4F46E5" stroke-width="3"/>
+<text x="54" y="298" font-size="15" font-weight="bold" fill="#1E1B4B">cmd/ &amp; internal/</text>
+<text x="54" y="320" font-size="12" fill="#334155">failovercheck, fc-verify</text>
+<text x="54" y="338" font-size="12" fill="#334155">api, cluster, config, models</text>
+<text x="54" y="356" font-size="12" fill="#334155">runner, security, verify, workload</text>
+<rect x="300" y="270" width="230" height="130" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="314" y="298" font-size="15" font-weight="bold" fill="#064E3B">cluster/</text>
+<text x="314" y="320" font-size="12" fill="#334155">entrypoint.sh (s6)</text>
+<text x="314" y="338" font-size="12" fill="#334155">haproxy.cfg</text>
+<text x="314" y="356" font-size="12" fill="#334155">patroni-a/b.yml.tmpl</text>
+<rect x="560" y="270" width="230" height="130" rx="10" fill="#E0F2FE" stroke="#0284C7" stroke-width="3"/>
+<text x="574" y="298" font-size="15" font-weight="bold" fill="#0C4A6E">frontend/src/</text>
+<text x="574" y="320" font-size="12" fill="#334155">api/, components/</text>
+<text x="574" y="338" font-size="12" fill="#334155">pages/ (10 views)</text>
+<text x="574" y="356" font-size="12" fill="#334155">storage/ (IndexedDB)</text>
+<rect x="820" y="270" width="230" height="130" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="834" y="298" font-size="15" font-weight="bold" fill="#78350F">formal/ &amp; .github/</text>
+<text x="834" y="320" font-size="12" fill="#334155">FailoverCheck.tla/.cfg</text>
+<text x="834" y="338" font-size="12" fill="#334155">ci.yml (4 CI jobs)</text>
+<rect x="1080" y="270" width="230" height="130" rx="10" fill="#CCFBF1" stroke="#0D9488" stroke-width="3"/>
+<text x="1094" y="298" font-size="15" font-weight="bold" fill="#134E4A">docs/</text>
+<text x="1094" y="320" font-size="12" fill="#334155">AUDIT_GAP_REPORT.md</text>
+<text x="1094" y="338" font-size="12" fill="#334155">versions.md, learning/</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

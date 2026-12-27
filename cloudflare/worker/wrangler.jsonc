@@ -1,0 +1,55 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "failovercheck-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2024-12-01",
+  "workers_dev": true,
+  "env": {
+    "staging": {
+      "name": "failovercheck-api-staging",
+      "vars": {
+        "ENVIRONMENT": "staging",
+        "ALLOWED_ORIGINS": "https://failovercheck-team-staging.pages.dev,http://localhost:5173",
+        "FREE_TIER_R2_MAX_BYTES": "1073741824",
+        "FREE_TIER_D1_DAILY_WRITES_CAP": "80000"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "failovercheck-staging",
+          "database_id": "REPLACE_WITH_STAGING_D1_ID",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "REPORTS_BUCKET",
+          "bucket_name": "failovercheck-reports-staging"
+        }
+      ]
+    },
+    "production": {
+      "name": "failovercheck-api-prod",
+      "vars": {
+        "ENVIRONMENT": "production",
+        "ALLOWED_ORIGINS": "https://failovercheck.pages.dev",
+        "FREE_TIER_R2_MAX_BYTES": "5368709120",
+        "FREE_TIER_D1_DAILY_WRITES_CAP": "90000"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "failovercheck-prod",
+          "database_id": "REPLACE_WITH_PROD_D1_ID",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "REPORTS_BUCKET",
+          "bucket_name": "failovercheck-reports-prod"
+        }
+      ]
+    }
+  }
+}

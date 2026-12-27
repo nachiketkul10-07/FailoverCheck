@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 2: Client-Server Architecture</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">The Client asks for work; the Server listens on an IP and Port and responds</text>
+<line x1="340" y1="215.0" x2="680" y2="215.0" stroke="#0284C7" stroke-width="3"/>
+<polygon points="680,215.0 669.9,219.3 669.9,210.7" fill="#0284C7"/>
+<rect x="433.0" y="183.0" width="154.0" height="21.0" rx="4" fill="#FFFFFF" stroke="#0284C7"/>
+<text x="510.0" y="200.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#0284C7">HTTP Request -&gt; JSON</text>
+<line x1="340" y1="415.0" x2="680" y2="415.0" stroke="#059669" stroke-width="3"/>
+<polygon points="680,415.0 669.9,419.3 669.9,410.7" fill="#059669"/>
+<rect x="426.5" y="383.0" width="167.0" height="21.0" rx="4" fill="#FFFFFF" stroke="#059669"/>
+<text x="510.0" y="400.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#059669">SQL Query -&gt; Row Result</text>
+<rect x="80" y="160" width="260" height="110" rx="10" fill="#E0F2FE" stroke="#0284C7" stroke-width="3"/>
+<text x="94" y="188" font-size="15" font-weight="bold" fill="#0C4A6E">Client A (Recruiter Laptop)</text>
+<text x="94" y="210" font-size="12" fill="#334155">Browser sends HTTP GET /status</text>
+<text x="94" y="228" font-size="12" fill="#334155">Waits for JSON response</text>
+<rect x="80" y="360" width="260" height="110" rx="10" fill="#E0E7FF" stroke="#4F46E5" stroke-width="3"/>
+<text x="94" y="388" font-size="15" font-weight="bold" fill="#1E1B4B">Client B (Go App / pgxpool)</text>
+<text x="94" y="410" font-size="12" fill="#334155">App sends SQL INSERT query</text>
+<text x="94" y="428" font-size="12" fill="#334155">Connects to 127.0.0.1:15432</text>
+<rect x="680" y="160" width="320" height="110" rx="10" fill="#E0E7FF" stroke="#4F46E5" stroke-width="3"/>
+<text x="694" y="188" font-size="15" font-weight="bold" fill="#1E1B4B">Web/API Server (Go)</text>
+<text x="694" y="210" font-size="12" fill="#334155">Listens on 0.0.0.0:$PORT</text>
+<text x="694" y="228" font-size="12" fill="#334155">Answers /api/v1/status</text>
+<rect x="680" y="360" width="320" height="110" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="694" y="388" font-size="15" font-weight="bold" fill="#064E3B">Database Server (PostgreSQL)</text>
+<text x="694" y="410" font-size="12" fill="#334155">Listens on 127.0.0.1:5432</text>
+<text x="694" y="428" font-size="12" fill="#334155">Stores tables &amp; answers SQL</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

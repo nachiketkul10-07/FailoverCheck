@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 12: Complete FailoverCheck Architecture</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">End-to-end view from Public Browser to Render Free 512MB Single-Container Lab</text>
+<line x1="280" y1="185.0" x2="350" y2="185.0" stroke="#0284C7" stroke-width="3"/>
+<polygon points="350,185.0 339.9,189.3 339.9,180.7" fill="#0284C7"/>
+<rect x="288.5" y="153.0" width="53.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#0284C7"/>
+<text x="315.0" y="167.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#0284C7">HTTPS</text>
+<line x1="610" y1="185.0" x2="680" y2="185.0" stroke="#4F46E5" stroke-width="3"/>
+<polygon points="680,185.0 669.9,189.3 669.9,180.7" fill="#4F46E5"/>
+<rect x="613.5" y="153.0" width="63.0" height="21.0" rx="4" fill="#FFFFFF" stroke="#4F46E5"/>
+<text x="645.0" y="170.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#4F46E5">pgxpool</text>
+<line x1="910" y1="185.0" x2="980" y2="185.0" stroke="#7C3AED" stroke-width="3"/>
+<polygon points="980,185.0 969.9,189.3 969.9,180.7" fill="#7C3AED"/>
+<rect x="923.0" y="153.0" width="44.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#7C3AED"/>
+<text x="945.0" y="167.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#7C3AED">:6432</text>
+<line x1="980" y1="185.0" x2="920" y2="415.0" stroke="#059669" stroke-width="3"/>
+<polygon points="920,415.0 918.4,404.1 926.7,406.3" fill="#059669"/>
+<rect x="919.5" y="268.0" width="61.0" height="21.0" rx="4" fill="#FFFFFF" stroke="#059669"/>
+<text x="950.0" y="285.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#059669">Primary</text>
+<line x1="1110.0" y1="240" x2="1100.0" y2="360" stroke="#059669" stroke-width="3"/>
+<polygon points="1100.0,360 1096.6,349.5 1105.1,350.3" fill="#059669"/>
+<rect x="1077.0" y="268.0" width="56.0" height="21.0" rx="4" fill="#FFFFFF" stroke="#059669"/>
+<text x="1105.0" y="285.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#059669">Replica</text>
+<line x1="350" y1="185.0" x2="280" y2="415.0" stroke="#0D9488" stroke-width="3"/>
+<polygon points="280,415.0 278.9,404.1 287.0,406.6" fill="#0D9488"/>
+<rect x="290.0" y="268.0" width="50.0" height="21.0" rx="4" fill="#FFFFFF" stroke="#0D9488"/>
+<text x="315.0" y="285.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#0D9488">Verify</text>
+<rect x="40" y="130" width="240" height="110" rx="10" fill="#E0F2FE" stroke="#0284C7" stroke-width="3"/>
+<text x="54" y="158" font-size="15" font-weight="bold" fill="#0C4A6E">React SPA (Cloudflare Pages)</text>
+<text x="54" y="180" font-size="12" fill="#334155">https://failovercheck.pages.dev</text>
+<text x="54" y="198" font-size="12" fill="#334155">TanStack Query + IndexedDB</text>
+<rect x="350" y="130" width="260" height="110" rx="10" fill="#E0E7FF" stroke="#4F46E5" stroke-width="3"/>
+<text x="364" y="158" font-size="15" font-weight="bold" fill="#1E1B4B">Go HTTP API (chi)</text>
+<text x="364" y="180" font-size="12" fill="#334155">Rate limit, CORS, Operator Auth</text>
+<text x="364" y="198" font-size="12" fill="#334155">Runner &amp; Workload Orchestrator</text>
+<rect x="680" y="130" width="230" height="110" rx="10" fill="#EDE9FE" stroke="#7C3AED" stroke-width="3"/>
+<text x="694" y="158" font-size="15" font-weight="bold" fill="#4C1D95">Toxiproxy</text>
+<text x="694" y="180" font-size="12" fill="#334155">pg :15432 | dcs :12379</text>
+<text x="694" y="198" font-size="12" fill="#334155">Admin :8474</text>
+<rect x="980" y="130" width="260" height="110" rx="10" fill="#EDE9FE" stroke="#7C3AED" stroke-width="3"/>
+<text x="994" y="158" font-size="15" font-weight="bold" fill="#4C1D95">HAProxy</text>
+<text x="994" y="180" font-size="12" fill="#334155">Writer :6432 | Reader :6433</text>
+<text x="994" y="198" font-size="12" fill="#334155">Stats :7000</text>
+<rect x="680" y="360" width="240" height="110" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="694" y="388" font-size="15" font-weight="bold" fill="#064E3B">PostgreSQL A (:5432)</text>
+<text x="694" y="410" font-size="12" fill="#334155">Supervised by Patroni A (:8008)</text>
+<rect x="980" y="360" width="240" height="110" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="994" y="388" font-size="15" font-weight="bold" fill="#064E3B">PostgreSQL B (:5433)</text>
+<text x="994" y="410" font-size="12" fill="#334155">Supervised by Patroni B (:8009)</text>
+<rect x="350" y="360" width="260" height="110" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="364" y="388" font-size="15" font-weight="bold" fill="#78350F">etcd (:2379) &amp; s6</text>
+<text x="364" y="410" font-size="12" fill="#334155">Single-member DCS + PID 1 init</text>
+<rect x="40" y="360" width="240" height="110" rx="10" fill="#CCFBF1" stroke="#0D9488" stroke-width="3"/>
+<text x="54" y="388" font-size="15" font-weight="bold" fill="#134E4A">Verify &amp; Reports</text>
+<text x="54" y="410" font-size="12" fill="#334155">8 Invariants + Consistency + SHA256</text>
+<text x="54" y="428" font-size="12" fill="#334155">JSON / HTML / JUnit XML</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 4: WAL Streaming Replication</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">How every change travels: Application -&gt; Primary -&gt; WAL -&gt; Replica -&gt; Replay</text>
+<line x1="240" y1="305.0" x2="310" y2="305.0" stroke="#4F46E5" stroke-width="3"/>
+<polygon points="310,305.0 299.9,309.3 299.9,300.7" fill="#4F46E5"/>
+<rect x="233.0" y="273.0" width="84.0" height="19.0" rx="4" fill="#FFFFFF" stroke="#4F46E5"/>
+<text x="275.0" y="288.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#4F46E5">SQL INSERT</text>
+<line x1="540" y1="305.0" x2="610" y2="305.0" stroke="#059669" stroke-width="3"/>
+<polygon points="610,305.0 599.9,309.3 599.9,300.7" fill="#059669"/>
+<rect x="544.5" y="273.0" width="61.0" height="20.0" rx="4" fill="#FFFFFF" stroke="#059669"/>
+<text x="575.0" y="289.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#059669">sent_lsn</text>
+<line x1="830" y1="305.0" x2="900" y2="305.0" stroke="#D97706" stroke-width="3"/>
+<polygon points="900,305.0 889.9,309.3 889.9,300.7" fill="#D97706"/>
+<rect x="828.5" y="273.0" width="73.0" height="21.0" rx="4" fill="#FFFFFF" stroke="#D97706"/>
+<text x="865.0" y="290.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#D97706">replay_lsn</text>
+<rect x="40" y="250" width="200" height="110" rx="10" fill="#E0E7FF" stroke="#4F46E5" stroke-width="3"/>
+<text x="54" y="278" font-size="15" font-weight="bold" fill="#1E1B4B">1. Application</text>
+<text x="54" y="300" font-size="12" fill="#334155">INSERT INTO</text>
+<text x="54" y="318" font-size="12" fill="#334155">fc_workload_ops</text>
+<rect x="310" y="250" width="230" height="110" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="324" y="278" font-size="15" font-weight="bold" fill="#064E3B">2. Primary PG</text>
+<text x="324" y="300" font-size="12" fill="#334155">Records change in</text>
+<text x="324" y="318" font-size="12" fill="#334155">WAL (Write-Ahead Log)</text>
+<rect x="610" y="250" width="220" height="110" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="624" y="278" font-size="15" font-weight="bold" fill="#78350F">3. WAL Stream</text>
+<text x="624" y="300" font-size="12" fill="#334155">Sends LSN bytes</text>
+<text x="624" y="318" font-size="12" fill="#334155">over TCP replication</text>
+<rect x="900" y="250" width="250" height="110" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="914" y="278" font-size="15" font-weight="bold" fill="#064E3B">4. Replica Replay</text>
+<text x="914" y="300" font-size="12" fill="#334155">walreceiver writes &amp; replays</text>
+<text x="914" y="318" font-size="12" fill="#334155">pg_stat_replication</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

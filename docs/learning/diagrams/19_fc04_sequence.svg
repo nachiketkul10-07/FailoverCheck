@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 19: FC-04 Latency Injection Sequence</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">Measuring P50, P95, and P99 query latency shift under Toxiproxy latency toxic</text>
+<line x1="310" y1="275.0" x2="390" y2="275.0" stroke="#DC2626" stroke-width="3"/>
+<polygon points="390,275.0 379.9,279.3 379.9,270.7" fill="#DC2626"/>
+<rect x="313.0" y="243.0" width="74.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#DC2626"/>
+<text x="350.0" y="257.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#DC2626">Add Toxic</text>
+<line x1="650" y1="275.0" x2="730" y2="275.0" stroke="#4F46E5" stroke-width="3"/>
+<polygon points="730,275.0 719.9,279.3 719.9,270.7" fill="#4F46E5"/>
+<rect x="659.0" y="243.0" width="62.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#4F46E5"/>
+<text x="690.0" y="257.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#4F46E5">Observe</text>
+<line x1="970" y1="275.0" x2="1050" y2="275.0" stroke="#0D9488" stroke-width="3"/>
+<polygon points="1050,275.0 1039.9,279.3 1039.9,270.7" fill="#0D9488"/>
+<rect x="979.0" y="243.0" width="62.0" height="21.0" rx="4" fill="#FFFFFF" stroke="#0D9488"/>
+<text x="1010.0" y="260.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#0D9488">Cleanup</text>
+<rect x="70" y="220" width="240" height="110" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="84" y="248" font-size="15" font-weight="bold" fill="#064E3B">1. Normal Latency</text>
+<text x="84" y="270" font-size="12" fill="#334155">Baseline ~2-10 ms P50</text>
+<text x="84" y="288" font-size="12" fill="#334155">over loopback</text>
+<rect x="390" y="220" width="260" height="110" rx="10" fill="#FEE2E2" stroke="#DC2626" stroke-width="3"/>
+<text x="404" y="248" font-size="15" font-weight="bold" fill="#7F1D1D">2. Inject Latency Toxic</text>
+<text x="404" y="270" font-size="12" fill="#334155">Add downstream latency</text>
+<text x="404" y="288" font-size="12" fill="#334155">(50-1500 ms) + 20% jitter</text>
+<rect x="730" y="220" width="240" height="110" rx="10" fill="#E0E7FF" stroke="#4F46E5" stroke-width="3"/>
+<text x="744" y="248" font-size="15" font-weight="bold" fill="#1E1B4B">3. Measure Percentiles</text>
+<text x="744" y="270" font-size="12" fill="#334155">Collect P50, P95, P99</text>
+<text x="744" y="288" font-size="12" fill="#334155">&amp; 2s query timeouts</text>
+<rect x="1050" y="220" width="230" height="110" rx="10" fill="#CCFBF1" stroke="#0D9488" stroke-width="3"/>
+<text x="1064" y="248" font-size="15" font-weight="bold" fill="#134E4A">4. Clear Toxic</text>
+<text x="1064" y="270" font-size="12" fill="#334155">DELETE toxic</text>
+<text x="1064" y="288" font-size="12" fill="#334155">Latency returns to normal</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

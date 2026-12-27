@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 8: Patroni Timing Invariant &amp; Leader Lease</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">loop_wait (2s) + 2 x retry_timeout (3s) = 8s &lt;= ttl (10s) -&gt; 2s Safety Margin</text>
+<line x1="290" y1="280.0" x2="360" y2="280.0" stroke="#D97706" stroke-width="3"/>
+<polygon points="360,280.0 349.9,284.3 349.9,275.7" fill="#D97706"/>
+<rect x="308.0" y="248.0" width="34.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#D97706"/>
+<text x="325.0" y="262.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#D97706">+2s</text>
+<line x1="600" y1="280.0" x2="670" y2="280.0" stroke="#7C3AED" stroke-width="3"/>
+<polygon points="670,280.0 659.9,284.3 659.9,275.7" fill="#7C3AED"/>
+<rect x="596.5" y="248.0" width="77.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#7C3AED"/>
+<text x="635.0" y="262.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#7C3AED">+6s retries</text>
+<line x1="920" y1="280.0" x2="990" y2="280.0" stroke="#DC2626" stroke-width="3"/>
+<polygon points="990,280.0 979.9,284.3 979.9,275.7" fill="#DC2626"/>
+<rect x="918.5" y="248.0" width="73.0" height="21.0" rx="4" fill="#FFFFFF" stroke="#DC2626"/>
+<text x="955.0" y="265.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#DC2626">2s margin</text>
+<rect x="60" y="220" width="230" height="120" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="74" y="248" font-size="15" font-weight="bold" fill="#78350F">t = 0s: Lease Renewed</text>
+<text x="74" y="270" font-size="12" fill="#334155">Leader updates key in etcd</text>
+<text x="74" y="288" font-size="12" fill="#334155">TTL countdown starts at 10s</text>
+<rect x="360" y="220" width="240" height="120" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="374" y="248" font-size="15" font-weight="bold" fill="#78350F">t = 2s: loop_wait</text>
+<text x="374" y="270" font-size="12" fill="#334155">Patroni wakes up every 2s</text>
+<text x="374" y="288" font-size="12" fill="#334155">Tries to renew etcd lease</text>
+<rect x="670" y="220" width="250" height="120" rx="10" fill="#EDE9FE" stroke="#7C3AED" stroke-width="3"/>
+<text x="684" y="248" font-size="15" font-weight="bold" fill="#4C1D95">t = 8s: 2x retry_timeout</text>
+<text x="684" y="270" font-size="12" fill="#334155">2 retries x 3s = 6s</text>
+<text x="684" y="288" font-size="12" fill="#334155">2s margin before TTL hits 0</text>
+<rect x="990" y="220" width="250" height="120" rx="10" fill="#FEE2E2" stroke="#DC2626" stroke-width="3"/>
+<text x="1004" y="248" font-size="15" font-weight="bold" fill="#7F1D1D">t = 10s: TTL Expires</text>
+<text x="1004" y="270" font-size="12" fill="#334155">Old leader demotes itself</text>
+<text x="1004" y="288" font-size="12" fill="#334155">Replica promotes safely</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

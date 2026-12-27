@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 23: Ambiguous Commit &amp; Reconciliation Timeline</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">Why a client error does NOT prove the database rolled back</text>
+<line x1="300" y1="210.0" x2="370" y2="210.0" stroke="#059669" stroke-width="3"/>
+<polygon points="370,210.0 359.9,214.3 359.9,205.7" fill="#059669"/>
+<rect x="317.0" y="178.0" width="36.0" height="19.0" rx="4" fill="#FFFFFF" stroke="#059669"/>
+<text x="335.0" y="193.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#059669">SQL</text>
+<line x1="620" y1="210.0" x2="690" y2="210.0" stroke="#DC2626" stroke-width="3"/>
+<polygon points="690,210.0 679.9,214.3 679.9,205.7" fill="#DC2626"/>
+<rect x="632.0" y="178.0" width="46.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#DC2626"/>
+<text x="655.0" y="192.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#DC2626">Crash</text>
+<line x1="940" y1="210.0" x2="1010" y2="210.0" stroke="#0D9488" stroke-width="3"/>
+<polygon points="1010,210.0 999.9,214.3 999.9,205.7" fill="#0D9488"/>
+<rect x="952.0" y="178.0" width="46.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#0D9488"/>
+<text x="975.0" y="192.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#0D9488">Audit</text>
+<rect x="60" y="160" width="240" height="100" rx="10" fill="#E0E7FF" stroke="#4F46E5" stroke-width="3"/>
+<text x="74" y="188" font-size="15" font-weight="bold" fill="#1E1B4B">Client sends INSERT</text>
+<text x="74" y="210" font-size="12" fill="#334155">operation_id = UUID-123</text>
+<rect x="370" y="160" width="250" height="100" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="384" y="188" font-size="15" font-weight="bold" fill="#064E3B">Primary commits locally</text>
+<text x="384" y="210" font-size="12" fill="#334155">Row saved in Primary WAL</text>
+<rect x="690" y="160" width="250" height="100" rx="10" fill="#FEE2E2" stroke="#DC2626" stroke-width="3"/>
+<text x="704" y="188" font-size="15" font-weight="bold" fill="#7F1D1D">TCP drops before ACK!</text>
+<text x="704" y="210" font-size="12" fill="#334155">Client sees timeout/error</text>
+<text x="704" y="228" font-size="12" fill="#334155">State = UNCERTAIN</text>
+<rect x="1010" y="160" width="270" height="100" rx="10" fill="#CCFBF1" stroke="#0D9488" stroke-width="3"/>
+<text x="1024" y="188" font-size="15" font-weight="bold" fill="#134E4A">Reconcile on new Primary</text>
+<text x="1024" y="210" font-size="12" fill="#334155">Query WHERE operation_id=UUID-123</text>
+<text x="1024" y="228" font-size="12" fill="#334155">Found -&gt; Reconciled Committed!</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

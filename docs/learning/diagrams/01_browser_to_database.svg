@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 1: Browser to Database Journey</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">How clicking a button in your browser reaches PostgreSQL and returns a result</text>
+<line x1="270" y1="295.0" x2="350" y2="295.0" stroke="#0284C7" stroke-width="3"/>
+<polygon points="350,295.0 339.9,299.3 339.9,290.7" fill="#0284C7"/>
+<rect x="289.0" y="263.0" width="42.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#0284C7"/>
+<text x="310.0" y="277.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#0284C7">Click</text>
+<line x1="580" y1="295.0" x2="660" y2="295.0" stroke="#4F46E5" stroke-width="3"/>
+<polygon points="660,295.0 649.9,299.3 649.9,290.7" fill="#4F46E5"/>
+<rect x="575.0" y="263.0" width="90.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#4F46E5"/>
+<text x="620.0" y="277.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#4F46E5">HTTPS JSON</text>
+<line x1="900" y1="295.0" x2="980" y2="295.0" stroke="#059669" stroke-width="3"/>
+<polygon points="980,295.0 969.9,299.3 969.9,290.7" fill="#059669"/>
+<rect x="892.5" y="263.0" width="95.0" height="19.0" rx="4" fill="#FFFFFF" stroke="#059669"/>
+<text x="940.0" y="278.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#059669">SQL over TCP</text>
+<rect x="50" y="240" width="220" height="110" rx="10" fill="#E0F2FE" stroke="#0284C7" stroke-width="3"/>
+<text x="64" y="268" font-size="15" font-weight="bold" fill="#0C4A6E">1. Web Browser</text>
+<text x="64" y="290" font-size="12" fill="#334155">You click &#x27;Run FC-01&#x27;</text>
+<text x="64" y="308" font-size="12" fill="#334155">https://failovercheck.pages.dev</text>
+<rect x="350" y="240" width="230" height="110" rx="10" fill="#E0F2FE" stroke="#0284C7" stroke-width="3"/>
+<text x="364" y="268" font-size="15" font-weight="bold" fill="#0C4A6E">2. React Frontend</text>
+<text x="364" y="290" font-size="12" fill="#334155">Builds JSON request</text>
+<text x="364" y="308" font-size="12" fill="#334155">POST /api/v1/runs</text>
+<rect x="660" y="240" width="240" height="110" rx="10" fill="#E0E7FF" stroke="#4F46E5" stroke-width="3"/>
+<text x="674" y="268" font-size="15" font-weight="bold" fill="#1E1B4B">3. Go Backend API</text>
+<text x="674" y="290" font-size="12" fill="#334155">Validates request &amp; locks run</text>
+<text x="674" y="308" font-size="12" fill="#334155">https://failovercheck.onrender.com</text>
+<rect x="980" y="240" width="280" height="110" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="994" y="268" font-size="15" font-weight="bold" fill="#064E3B">4. PostgreSQL Primary</text>
+<text x="994" y="290" font-size="12" fill="#334155">Writes row to table &amp; WAL</text>
+<text x="994" y="308" font-size="12" fill="#334155">Returns result via pgxpool</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>
