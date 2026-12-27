@@ -345,9 +345,15 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
     if (byteSize > maxArtifactBytes) {
       throw new HttpError(413, 'report_too_large', `Report artifact exceeds ${maxArtifactBytes} byte D1 limit`);
     }
-    await enforceD1ArtifactStorageCap(env, byteSize);
-
     const r2Key = `teams/${agent.team_id}/jobs/${jobId}/report.${format === 'junit' ? 'xml' : format}`;
+    const existingArt = await env.DB.prepare(
+      'SELECT size_bytes FROM report_artifacts WHERE r2_key = ? AND team_id = ?'
+    )
+      .bind(r2Key, agent.team_id)
+      .first<{ size_bytes: number }>();
+    const prevBytes = Number(existingArt?.size_bytes ?? 0);
+    await enforceD1ArtifactStorageCap(env, Math.max(0, byteSize - prevBytes));
+
     const contentType =
       format === 'json'
         ? 'application/json; charset=utf-8'
@@ -384,7 +390,11 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
       throw new HttpError(409, 'invalid_job_lease', 'Job lease expired or was cancelled during upload');
     }
 
-    await recordUsage(env.DB, agent.team_id, { workerRequests: 1, d1Writes: 1, d1ArtifactBytes: byteSize });
+    await recordUsage(env.DB, agent.team_id, {
+      workerRequests: 1,
+      d1Writes: 1,
+      d1ArtifactBytes: byteSize - prevBytes,
+    });
     return jsonResponse({ r2_key: r2Key, size_bytes: byteSize });
   }
 
@@ -416,6 +426,26 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
       throw new HttpError(400, 'invalid_job_status', 'Invalid terminal job status');
     }
 
+    // Validate report prefix and confirm artifact exists BEFORE transitioning job state
+    const expectedPrefix = `teams/${agent.team_id}/jobs/${jobId}/`;
+    if (body.report?.r2_key_json) {
+      if (!body.report.r2_key_json.startsWith(expectedPrefix)) {
+        throw new HttpError(403, 'invalid_r2_key', 'Report key must match tenant job prefix');
+      }
+      const artExists = await env.DB.prepare(
+        'SELECT r2_key FROM report_artifacts WHERE r2_key = ? AND team_id = ? AND job_id = ?'
+      )
+        .bind(body.report.r2_key_json, agent.team_id, jobId)
+        .first();
+      if (!artExists) {
+        throw new HttpError(400, 'report_artifact_missing', 'Referenced JSON report artifact was not uploaded');
+      }
+    }
+
+    const jobRow = await env.DB.prepare('SELECT environment_id, scenario_id FROM jobs WHERE id = ? AND team_id = ?')
+      .bind(jobId, agent.team_id)
+      .first<{ environment_id: string; scenario_id: string }>();
+
     const leaseHash = await sha256Hex(body.lease_token || '');
     const upd = await env.DB.prepare(
       `UPDATE jobs
@@ -439,16 +469,30 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
       .run();
 
     if (!upd.meta.changes) {
-      // Idempotent retry check: if already completed by this agent with the same status, return 200.
       const existing = await env.DB.prepare(
         'SELECT status, agent_id FROM jobs WHERE id = ? AND team_id = ?'
       )
         .bind(jobId, agent.team_id)
         .first<{ status: string; agent_id: string | null }>();
       if (existing && existing.agent_id === agent.id && existing.status === body.status) {
+        // Repair incomplete report registration if a prior completion attempt crashed mid-way
+        if (body.report?.r2_key_json && jobRow) {
+          await env.DB.prepare(
+            `INSERT INTO reports (id, job_id, team_id, environment_id, scenario_id, outcome, r2_key_json, r2_key_html, r2_key_junit, checksum_sha256, size_bytes, rto_ms, rto_status, availability_pct, invariants_passed, invariants_total, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (job_id) DO NOTHING`
+          )
+            .bind(
+              crypto.randomUUID(), jobId, agent.team_id, jobRow.environment_id, jobRow.scenario_id,
+              body.status, body.report.r2_key_json, body.report.r2_key_html || '', body.report.r2_key_junit || '',
+              body.report.checksum_sha256, body.report.size_bytes || 0, body.report.rto_ms ?? null,
+              body.report.rto_status || 'unavailable', body.report.availability_pct ?? null,
+              body.report.invariants_passed ?? 0, body.report.invariants_total ?? 0, now
+            )
+            .run();
+        }
         return jsonResponse({ status: 'recorded', job_id: jobId, idempotent: true });
       }
-      // Clean up any unlinked artifacts uploaded by this stale agent.
       const hasReport = await env.DB.prepare('SELECT id FROM reports WHERE job_id = ?').bind(jobId).first();
       if (!hasReport) {
         await env.DB.prepare('DELETE FROM report_artifacts WHERE job_id = ? AND team_id = ?')
@@ -458,15 +502,7 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
       throw new HttpError(409, 'job_lease_lost_or_cancelled', 'Cannot complete job: cancelled, expired, or reassigned');
     }
 
-    const jobRow = await env.DB.prepare('SELECT environment_id, scenario_id FROM jobs WHERE id = ? AND team_id = ?')
-      .bind(jobId, agent.team_id)
-      .first<{ environment_id: string; scenario_id: string }>();
-
     if (body.report?.r2_key_json && jobRow) {
-      const expectedPrefix = `teams/${agent.team_id}/jobs/${jobId}/`;
-      if (!body.report.r2_key_json.startsWith(expectedPrefix)) {
-        throw new HttpError(403, 'invalid_r2_key', 'Report key must match tenant job prefix');
-      }
       await env.DB.prepare(
         `INSERT INTO reports (id, job_id, team_id, environment_id, scenario_id, outcome, r2_key_json, r2_key_html, r2_key_junit, checksum_sha256, size_bytes, rto_ms, rto_status, availability_pct, invariants_passed, invariants_total, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

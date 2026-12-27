@@ -76,3 +76,18 @@ func TestSnapshotHashIgnoresSampledAtAndBackoffBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateLabSchemaRejectsSQLInjection(t *testing.T) {
+	s, err := target.ValidateLabSchema("")
+	if err != nil || s != "failovercheck_lab" {
+		t.Fatalf("expected default failovercheck_lab, got %q err=%v", s, err)
+	}
+	if s, err := target.ValidateLabSchema("fc_custom_lab"); err != nil || s != "fc_custom_lab" {
+		t.Fatalf("expected valid custom schema, got %q err=%v", s, err)
+	}
+	for _, bad := range []string{"public; DROP TABLE users", "123bad", "Failover", "a-b"} {
+		if _, err := target.ValidateLabSchema(bad); err == nil {
+			t.Fatalf("expected invalid schema %q to be rejected", bad)
+		}
+	}
+}

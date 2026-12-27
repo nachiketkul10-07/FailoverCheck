@@ -58,7 +58,7 @@ func RunDaemon(ctx context.Context, cfg Config, logger *slog.Logger) error {
 
 	pollInterval := time.Duration(cfg.PollIntervalS) * time.Second
 	if pollInterval <= 0 {
-		pollInterval = 15 * time.Second
+		pollInterval = 30 * time.Second
 	}
 	discoveryInterval := time.Duration(cfg.DiscoveryIntervalS) * time.Second
 	if discoveryInterval <= 0 {

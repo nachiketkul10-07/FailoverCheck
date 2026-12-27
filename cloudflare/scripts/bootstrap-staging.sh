@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Idempotent bootstrap for Cloudflare Free staging resources (D1, R2, Pages).
+# Idempotent bootstrap for Cloudflare Free staging resources (D1 + Pages only).
+# Zero R2 dependency: report artifacts use bounded D1 storage (no payment card).
 # Never masks failures with `|| true`. Requires `wrangler login` or
 # CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID.
 
 cd "$(dirname "$0")/../worker"
 
 D1_NAME="failovercheck-staging"
-R2_NAME="failovercheck-reports-staging"
 PAGES_NAME="failovercheck-team-staging"
 
 echo "1. Checking Cloudflare authentication..."
@@ -45,15 +45,7 @@ if [[ -z "$D1_ID" ]]; then
 fi
 echo "Verified D1 $D1_NAME -> $D1_ID"
 
-echo "3. Checking / creating R2 bucket: $R2_NAME"
-if npx wrangler r2 bucket list | grep -qE "(^|[[:space:]])$R2_NAME([[:space:]]|$)"; then
-  echo "Verified existing R2 bucket $R2_NAME"
-else
-  echo "Creating R2 bucket $R2_NAME..."
-  npx wrangler r2 bucket create "$R2_NAME"
-fi
-
-echo "4. Checking / creating Cloudflare Pages project: $PAGES_NAME"
+echo "3. Checking / creating Cloudflare Pages project: $PAGES_NAME"
 if npx wrangler pages project list | grep -q "$PAGES_NAME"; then
   echo "Verified existing Pages project $PAGES_NAME"
 else
@@ -61,7 +53,7 @@ else
   npx wrangler pages project create "$PAGES_NAME" --production-branch=feat/cloudflare-native-team-agent
 fi
 
-echo "5. Updating staging database_id in wrangler.jsonc..."
+echo "4. Validating staging database_id in wrangler.jsonc..."
 python3 -c '
 import pathlib, sys
 p = pathlib.Path("wrangler.jsonc")
@@ -77,4 +69,4 @@ else:
     print("WARNING: staging database_id placeholder not matched; check wrangler.jsonc manually")
 ' "$D1_ID"
 
-echo "All staging resources verified."
+echo "All no-card D1 + Pages staging resources verified."

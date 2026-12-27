@@ -40,11 +40,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Guard against accidental R2 provisioning in zero-cost deployment paths
+        run: |
+          if grep -rnE "wrangler r2|r2_buckets|REPORTS_BUCKET" cloudflare/scripts/ cloudflare/worker/wrangler.jsonc; then
+            echo "ERROR: Forbidden R2 dependency found in zero-cost deployment config/scripts"
+            exit 1
+          fi
       - name: Validate all D1 migrations with sqlite3
         run: |
           sudo apt-get update && sudo apt-get install -y sqlite3
           sqlite3 /tmp/test_d1.db < cloudflare/worker/migrations/0001_initial.sql
           sqlite3 /tmp/test_d1.db < cloudflare/worker/migrations/0002_report_artifacts.sql
+          sqlite3 /tmp/test_d1.db < cloudflare/worker/migrations/0003_d1_artifact_naming.sql
           sqlite3 /tmp/test_d1.db ".tables"
       - name: Worker typecheck and Vitest suite
         working-directory: cloudflare/worker
@@ -102,7 +109,7 @@ jobs:
           sudo -u postgres bash -c "echo 'port = 15433' >> /tmp/fc-pg-b/postgresql.conf"
           sudo -u postgres "$PG_BIN/pg_ctl" -D /tmp/fc-pg-b -l /tmp/pg-b.log start || { cat /tmp/pg-b.log; exit 1; }
 
-          # Start local Cloudflare Worker + D1 + R2
+          # Start local Cloudflare Worker + D1
           cd cloudflare/worker
           npm install --no-audit --no-fund
           npx wrangler d1 migrations apply failovercheck-staging --env staging --local
@@ -113,6 +120,19 @@ jobs:
             sleep 1
           done
           curl -sf http://127.0.0.1:8787/api/v1/health | grep -q '"ready"'
+
+          # Start local Cloudflare Pages + Pages Functions proxy on :8788 (same-origin E2E)
+          cd ../../frontend
+          npm ci
+          npm run build
+          npx wrangler pages dev dist --port 8788 --binding WORKER_API_URL=http://127.0.0.1:8787 > /tmp/pages.log 2>&1 &
+          PAGES_PID=$!
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8788/ | grep -q "FailoverCheck"; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8788/api/v1/health | grep -q '"ready"'
+          cd ../cloudflare/worker
 
           # Seed user + session + team + environment + agent enrollment via local D1
           TOK_HASH=$(python3 -c "import hashlib; print(hashlib.sha256(b'ci-sess-tok').hexdigest())")
@@ -127,8 +147,8 @@ jobs:
             INSERT INTO environments (id, team_id, name, env_class, is_destructive_enabled, require_two_person_approval, created_by, created_at) VALUES ('e1','t1','native-pg','staging',0,0,'u1','$NOW');
           "
 
-          # Create agent enrollment via API
-          ENROLL_JSON=$(curl -sf -X POST http://127.0.0.1:8787/api/v1/teams/t1/agents \
+          # Create agent enrollment via same-origin Pages Functions proxy (:8788)
+          ENROLL_JSON=$(curl -sf -X POST http://127.0.0.1:8788/api/v1/teams/t1/agents \
             -H "Cookie: fc_session=ci-sess-tok" -H "X-CSRF-Token: ci-csrf" -H "Content-Type: application/json" \
             -d '{"environment_id":"e1","name":"ci-native-agent"}')
           ENROLL_CODE=$(echo "$ENROLL_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['enrollment_code'])")
@@ -136,18 +156,19 @@ jobs:
           cd ../..
           cat > /tmp/fc-agent-test.json <<'EOF'
           {
-            "cloud_api_url": "http://127.0.0.1:8787",
+            "cloud_api_url": "http://127.0.0.1:8788",
             "state_path": "/tmp/fc-agent-state.json",
-            "poll_interval_sec": 1,
+            "poll_interval_sec": 2,
             "target": {
               "writer_dsn": "postgres://postgres@127.0.0.1:15432/postgres?sslmode=disable",
-              "reader_dsn": "postgres://postgres@127.0.0.1:15433/postgres?sslmode=disable"
+              "reader_dsn": "postgres://postgres@127.0.0.1:15433/postgres?sslmode=disable",
+              "lab_schema": "failovercheck_lab"
             }
           }
           EOF
 
           go build -o /tmp/fc-agent ./cmd/fc-agent
-          /tmp/fc-agent enroll --config /tmp/fc-agent-test.json --cloud http://127.0.0.1:8787 --code "$ENROLL_CODE"
+          /tmp/fc-agent enroll --config /tmp/fc-agent-test.json --cloud http://127.0.0.1:8788 --code "$ENROLL_CODE"
           /tmp/fc-agent discover --config /tmp/fc-agent-test.json | tee /tmp/discover.json
           python3 -c '
           import json
@@ -162,29 +183,37 @@ jobs:
           AGENT_PID=$!
           sleep 3
 
-          # Verify cross-team isolation (u2/Eve must get 403)
-          EVE_CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "Cookie: fc_session=ci-eve-tok" http://127.0.0.1:8787/api/v1/teams/t1/jobs)
+          # Verify cross-team isolation (u2/Eve must get 403) and CSRF check through Pages proxy (:8788)
+          EVE_CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "Cookie: fc_session=ci-eve-tok" http://127.0.0.1:8788/api/v1/teams/t1/jobs)
           test "$EVE_CODE" = "403"
+          CSRF_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Cookie: fc_session=ci-sess-tok" -H "Content-Type: application/json" -d '{"environment_id":"e1","scenario_id":"fc-06-replication-health"}' http://127.0.0.1:8788/api/v1/teams/t1/jobs)
+          test "$CSRF_CODE" = "403"
 
-          # Submit and verify FC-06 (read-only) and FC-05 (isolated workload) end-to-end
+          # Submit and verify FC-06 (read-only) and FC-05 (isolated failovercheck_lab schema) via Pages proxy (:8788)
           for SCEN in fc-06-replication-health fc-05-tx-uncertainty; do
-            JOB_ID=$(curl -sf -X POST http://127.0.0.1:8787/api/v1/teams/t1/jobs \
+            JOB_ID=$(curl -sf -X POST http://127.0.0.1:8788/api/v1/teams/t1/jobs \
               -H "Cookie: fc_session=ci-sess-tok" -H "X-CSRF-Token: ci-csrf" -H "Content-Type: application/json" \
               -d "{\"environment_id\":\"e1\",\"scenario_id\":\"$SCEN\"}" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
             echo "Submitted $SCEN -> job $JOB_ID"
             for i in $(seq 1 30); do
-              STATUS=$(curl -sf -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8787/api/v1/teams/t1/jobs/$JOB_ID" | python3 -c "import sys,json; print(json.load(sys.stdin)['job']['status'])")
+              STATUS=$(curl -sf -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8788/api/v1/teams/t1/jobs/$JOB_ID" | python3 -c "import sys,json; print(json.load(sys.stdin)['job']['status'])")
               if [ "$STATUS" = "passed" ] || [ "$STATUS" = "failed" ]; then break; fi
               sleep 1
             done
             echo "Job $JOB_ID terminal status: $STATUS"
             test "$STATUS" = "passed"
-            REP_ID=$(curl -sf -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8787/api/v1/teams/t1/jobs/$JOB_ID" | python3 -c "import sys,json; print(json.load(sys.stdin)['report']['id'])")
-            curl -sf -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8787/api/v1/teams/t1/reports/$REP_ID?format=json" > "/tmp/rep-$JOB_ID.json"
+            REP_ID=$(curl -sf -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8788/api/v1/teams/t1/jobs/$JOB_ID" | python3 -c "import sys,json; print(json.load(sys.stdin)['report']['id'])")
+            curl -sf -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8788/api/v1/teams/t1/reports/$REP_ID?format=json" > "/tmp/rep-$JOB_ID.json"
             go run ./cmd/fc-verify "/tmp/rep-$JOB_ID.json"
           done
 
-          kill $AGENT_PID $WRANGLER_PID || true
+          # Verify fc_workload_ops was created ONLY inside failovercheck_lab (NOT public) and cleaned up
+          PUBLIC_EXISTS=$(sudo -u postgres psql -h 127.0.0.1 -p 15432 -U postgres -tAc "SELECT to_regclass('public.fc_workload_ops');")
+          test -z "$PUBLIC_EXISTS"
+          LAB_ROWS=$(sudo -u postgres psql -h 127.0.0.1 -p 15432 -U postgres -tAc "SELECT COUNT(*) FROM failovercheck_lab.fc_workload_ops;")
+          test "$LAB_ROWS" = "0"
+
+          kill $AGENT_PID $PAGES_PID $WRANGLER_PID || true
           sudo -u postgres "$PG_BIN/pg_ctl" -D /tmp/fc-pg-b stop
           sudo -u postgres "$PG_BIN/pg_ctl" -D /tmp/fc-pg-a stop
 

@@ -59,8 +59,17 @@ function createMockEnv(overrides: Partial<Env> = {}): { env: Env; tables: Record
         if (s.includes('FROM reports WHERE job_id = ?')) {
           return { results: tables.reports.filter((r) => r.job_id === args[0]) };
         }
+        if (s.includes('FROM report_artifacts WHERE r2_key = ? AND team_id = ? AND job_id = ?')) {
+          return { results: tables.report_artifacts.filter((a) => a.r2_key === args[0] && a.team_id === args[1] && a.job_id === args[2]) };
+        }
+        if (s.includes('SELECT size_bytes FROM report_artifacts WHERE r2_key = ? AND team_id = ?')) {
+          return { results: tables.report_artifacts.filter((a) => a.r2_key === args[0] && a.team_id === args[1]) };
+        }
         if (s.includes('FROM report_artifacts WHERE r2_key = ? AND team_id = ?')) {
           return { results: tables.report_artifacts.filter((a) => a.r2_key === args[0] && a.team_id === args[1]) };
+        }
+        if (s.includes('FROM invitations WHERE token_hash = ?')) {
+          return { results: tables.invitations.filter((i) => i.token_hash === args[0]) };
         }
         if (s.includes('SELECT COALESCE(SUM(size_bytes), 0) AS total_bytes FROM report_artifacts')) {
           const sum = tables.report_artifacts.reduce((acc, a) => acc + Number(a.size_bytes || 0), 0);
@@ -193,9 +202,32 @@ function createMockEnv(overrides: Partial<Env> = {}): { env: Env; tables: Record
             return { meta: { changes: 1 } };
           }
           return { meta: { changes: 0 } };
+        } else if (s.startsWith('UPDATE invitations SET accepted_by = ?, accepted_at = ?')) {
+          const now = args[3] as string;
+          const inv = tables.invitations.find(
+            (i) => i.id === args[2] && !i.accepted_at && !i.revoked_at && i.expires_at > now
+          );
+          if (inv) { inv.accepted_by = args[0]; inv.accepted_at = args[1]; return { meta: { changes: 1 } }; }
+          return { meta: { changes: 0 } };
         } else if (s.startsWith("UPDATE jobs SET status = 'queued', approved_by")) {
-          const j = tables.jobs.find((x) => x.id === args[2] && x.team_id === args[3]);
-          if (j) { j.status = 'queued'; j.approved_by = args[0]; j.approved_at = args[1]; }
+          const j = tables.jobs.find(
+            (x) => x.id === args[2] && x.team_id === args[3] && x.status === 'pending_approval' && x.requested_by !== args[4]
+          );
+          if (j) { j.status = 'queued'; j.approved_by = args[0]; j.approved_at = args[1]; return { meta: { changes: 1 } }; }
+          return { meta: { changes: 0 } };
+        } else if (s.startsWith('INSERT INTO usage_counters')) {
+          const existing = tables.usage_counters.find((u) => u.team_id === args[0] && u.period_day === args[1]);
+          if (existing) {
+            existing.worker_requests += Number(args[2]);
+            existing.d1_writes += Number(args[3]);
+            existing.d1_artifact_bytes_stored = Math.max(0, existing.d1_artifact_bytes_stored + Number(args[4]));
+          } else {
+            tables.usage_counters.push({
+              team_id: args[0], period_day: args[1],
+              worker_requests: Number(args[2]), d1_writes: Number(args[3]),
+              d1_artifact_bytes_stored: Math.max(0, Number(args[4])),
+            });
+          }
         } else if (s.startsWith('INSERT OR IGNORE INTO job_events')) {
           tables.job_events.push({ job_id: args[0], team_id: args[1], seq: args[2], phase: args[3], event_type: args[4], message: args[7] });
         } else if (s.startsWith('INSERT INTO report_artifacts')) {
@@ -306,11 +338,11 @@ describe('Job Lifecycle, Lease Races & D1 Artifact Quotas', () => {
     expect(tables.job_events).toHaveLength(0);
     expect(tables.jobs[0].status).toBe('cancelled');
 
-    // Old agent tries to complete -> 409, no report registered
+    // Old agent tries to complete -> rejected (409 without report, 400 with missing artifact), no report registered
     const compRes = await handleRequest(new Request('https://api.test/api/agent/jobs/j-1/complete', {
       method: 'POST',
       headers: { Authorization: 'Bearer fca_a1', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lease_token: job.lease_token, status: 'passed', report: { r2_key_json: 'teams/t-1/jobs/j-1/report.json', checksum_sha256: 'abc', size_bytes: 2 } }),
+      body: JSON.stringify({ lease_token: job.lease_token, status: 'passed' }),
     }), env);
     expect(compRes.status).toBe(409);
     expect(tables.reports).toHaveLength(0);
@@ -437,5 +469,77 @@ describe('Job Lifecycle, Lease Races & D1 Artifact Quotas', () => {
     expect(delRes.status).toBe(200);
     expect(tables.report_artifacts).toHaveLength(0);
     expect(tables.reports).toHaveLength(0);
+  });
+
+  it('enforces atomic invitation acceptance, stale approval rejection, missing artifact guard, and replacement quota', async () => {
+    const { env, tables } = createMockEnv({ FREE_TIER_D1_ARTIFACTS_MAX_BYTES: '100' });
+    const future = new Date(Date.now() + 3600_000).toISOString();
+
+    tables.users.push(
+      { id: 'u-1', github_id: '1', github_login: 'owner', display_name: 'Owner', avatar_url: '', email: '', created_at: future },
+      { id: 'u-2', github_id: '2', github_login: 'u2', display_name: 'U2', avatar_url: '', email: '', created_at: future },
+      { id: 'u-3', github_id: '3', github_login: 'u3', display_name: 'U3', avatar_url: '', email: '', created_at: future }
+    );
+    tables.sessions.push(
+      { id: 's-1', user_id: 'u-1', token_hash: await sha256Hex('tok-1'), csrf_token: 'csrf-1', expires_at: future },
+      { id: 's-2', user_id: 'u-2', token_hash: await sha256Hex('tok-2'), csrf_token: 'csrf-2', expires_at: future },
+      { id: 's-3', user_id: 'u-3', token_hash: await sha256Hex('tok-3'), csrf_token: 'csrf-3', expires_at: future }
+    );
+    tables.teams.push({ id: 't-1', name: 'T1', slug: 't1', created_by: 'u-1', created_at: future });
+    tables.memberships.push({ team_id: 't-1', user_id: 'u-1', role: 'owner', created_at: future });
+    tables.invitations.push({
+      id: 'inv-1', team_id: 't-1', token_hash: await sha256Hex('inv_once'),
+      role: 'operator', invited_email: '', created_by: 'u-1', expires_at: future,
+      accepted_by: null, accepted_at: null, revoked_at: null, created_at: future,
+    });
+
+    // Concurrent invitation acceptance: only 1 wins
+    const [acc1, acc2] = await Promise.all([
+      handleRequest(new Request('https://api.test/api/v1/invitations/accept', {
+        method: 'POST', headers: { Cookie: 'fc_session=tok-2', 'X-CSRF-Token': 'csrf-2', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 'inv_once' }),
+      }), env),
+      handleRequest(new Request('https://api.test/api/v1/invitations/accept', {
+        method: 'POST', headers: { Cookie: 'fc_session=tok-3', 'X-CSRF-Token': 'csrf-3', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 'inv_once' }),
+      }), env),
+    ]);
+    expect([acc1.status, acc2.status].sort()).toEqual([200, 409]);
+
+    // Stale approval after cancellation -> 409, job stays cancelled
+    tables.jobs.push({
+      id: 'j-appr', team_id: 't-1', environment_id: 'e-1', scenario_id: 'fc-02-planned-switchover',
+      status: 'cancelled', idempotency_key: 'ka', options_json: '{}', requested_by: 'u-2', created_at: future,
+    });
+    const staleAppr = await handleRequest(new Request('https://api.test/api/v1/teams/t-1/jobs/j-appr/approve', {
+      method: 'POST', headers: { Cookie: 'fc_session=tok-1', 'X-CSRF-Token': 'csrf-1' },
+    }), env);
+    expect(staleAppr.status).toBe(409);
+    expect(tables.jobs[0].status).toBe('cancelled');
+
+    // Completion rejected when referenced artifact is missing
+    tables.agents.push({ id: 'a-1', team_id: 't-1', environment_id: 'e-1', name: 'ag', token_hash: await sha256Hex('fca_1'), status: 'online', revoked_at: null });
+    tables.jobs.push({
+      id: 'j-rep', team_id: 't-1', environment_id: 'e-1', agent_id: 'a-1', scenario_id: 'fc-06-replication-health',
+      status: 'running', lease_token_hash: await sha256Hex('l1'), lease_expires_at: future,
+      idempotency_key: 'kr', options_json: '{}', requested_by: 'u-1', created_at: future,
+    });
+    const missingArtComp = await handleRequest(new Request('https://api.test/api/agent/jobs/j-rep/complete', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fca_1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lease_token: 'l1', status: 'passed', report: { r2_key_json: 'teams/t-1/jobs/j-rep/report.json', checksum_sha256: 'chk', size_bytes: 10 } }),
+    }), env);
+    expect(missingArtComp.status).toBe(400);
+    expect(tables.jobs[1].status).toBe('running');
+
+    // Artifact replacement updates delta accurately instead of double-counting
+    await handleRequest(new Request('https://api.test/api/agent/jobs/j-rep/report/json', {
+      method: 'PUT', headers: { Authorization: 'Bearer fca_1', 'X-Job-Lease': 'l1' }, body: 'a'.repeat(60),
+    }), env);
+    const replaceRes = await handleRequest(new Request('https://api.test/api/agent/jobs/j-rep/report/json', {
+      method: 'PUT', headers: { Authorization: 'Bearer fca_1', 'X-Job-Lease': 'l1' }, body: 'b'.repeat(80),
+    }), env);
+    expect(replaceRes.status).toBe(200);
+    expect(tables.usage_counters[0].d1_artifact_bytes_stored).toBe(80);
   });
 });

@@ -114,19 +114,24 @@ func ExecuteJob(
 		return finalizeReport(run, "passed", "")
 	}
 
-	// Non-read-only scenarios use isolated failovercheck_lab schema
+	// Non-read-only scenarios use an explicit isolated schema (default: failovercheck_lab)
+	labSchema, err := target.ValidateLabSchema(cfg.Target.LabSchema)
+	if err != nil {
+		return ExecutionResult{Status: "blocked", ErrorMessage: err.Error()}
+	}
+
 	pool, err := pgxpool.New(ctx, cfg.Target.WriterDSN)
 	if err != nil {
 		return ExecutionResult{Status: "failed", ErrorMessage: security.SanitizeError(err)}
 	}
 	defer pool.Close()
 
-	if err := ensureIsolatedLabSchema(ctx, pool); err != nil {
+	if err := ensureIsolatedLabSchema(ctx, pool, labSchema); err != nil {
 		return ExecutionResult{Status: "failed", ErrorMessage: fmt.Sprintf("isolated schema setup failed: %s", security.SanitizeError(err))}
 	}
-	defer cleanupLabRunRows(pool, job.ID)
+	defer cleanupLabRunRows(pool, labSchema, job.ID)
 
-	wl := workload.NewRunner(pool, job.ID)
+	wl := workload.NewRunnerInSchema(pool, job.ID, labSchema)
 	wlCtx, wlCancel := context.WithCancel(ctx)
 	wlDone := make(chan struct{})
 	go func() {
@@ -335,9 +340,12 @@ func checkPrerequisites(scenarioID string, c target.Capabilities) string {
 	return ""
 }
 
-func ensureIsolatedLabSchema(ctx context.Context, pool *pgxpool.Pool) error {
-	_, err := pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS fc_workload_ops (
+func ensureIsolatedLabSchema(ctx context.Context, pool *pgxpool.Pool, labSchema string) error {
+	if _, err := pool.Exec(ctx, fmt.Sprintf("CREATE SCHEMA IF NOT EXISTS %s", labSchema)); err != nil {
+		return err
+	}
+	_, err := pool.Exec(ctx, fmt.Sprintf(`
+		CREATE TABLE IF NOT EXISTS %s.fc_workload_ops (
 			operation_id UUID PRIMARY KEY,
 			run_id TEXT NOT NULL,
 			client_id TEXT NOT NULL,
@@ -347,7 +355,7 @@ func ensureIsolatedLabSchema(ctx context.Context, pool *pgxpool.Pool) error {
 			phase TEXT NOT NULL,
 			served_by_port INT NOT NULL,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-		)`)
+		)`, labSchema))
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "25006" {
@@ -358,11 +366,11 @@ func ensureIsolatedLabSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-func cleanupLabRunRows(pool *pgxpool.Pool, runID string) {
+func cleanupLabRunRows(pool *pgxpool.Pool, labSchema, runID string) {
 	cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	// Delete ONLY rows belonging to this FailoverCheck run_id
-	_, _ = pool.Exec(cCtx, "DELETE FROM fc_workload_ops WHERE run_id = $1", runID)
+	// Delete ONLY rows belonging to this FailoverCheck run_id inside the isolated schema
+	_, _ = pool.Exec(cCtx, fmt.Sprintf("DELETE FROM %s.fc_workload_ops WHERE run_id = $1", labSchema), runID)
 	_ = uuid.Nil
 }
 

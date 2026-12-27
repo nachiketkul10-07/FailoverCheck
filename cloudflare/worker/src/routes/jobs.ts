@@ -228,6 +228,7 @@ export async function handleJobAndReportRoutes(req: Request, env: Env, url: URL)
 
   if (jobId && req.method === 'POST' && sub === 'approve') {
     await requireTeamRole(env.DB, sess.user.id, teamId, 'admin');
+    await enforceD1DailyWriteCap(env);
     const job = await env.DB.prepare('SELECT id, status, requested_by FROM jobs WHERE id = ? AND team_id = ?')
       .bind(jobId, teamId)
       .first<{ id: string; status: string; requested_by: string }>();
@@ -240,10 +241,17 @@ export async function handleJobAndReportRoutes(req: Request, env: Env, url: URL)
     }
 
     const now = new Date().toISOString();
-    await env.DB.prepare("UPDATE jobs SET status = 'queued', approved_by = ?, approved_at = ? WHERE id = ? AND team_id = ?")
-      .bind(sess.user.id, now, jobId, teamId)
+    const upd = await env.DB.prepare(
+      `UPDATE jobs SET status = 'queued', approved_by = ?, approved_at = ?
+       WHERE id = ? AND team_id = ? AND status = 'pending_approval' AND requested_by != ?`
+    )
+      .bind(sess.user.id, now, jobId, teamId, sess.user.id)
       .run();
+    if (!upd.meta.changes) {
+      throw new HttpError(409, 'job_not_pending_approval', 'Job was already approved, cancelled, or modified');
+    }
     await recordAudit(env.DB, teamId, sess.user.id, null, 'job.approved', 'job', jobId, {});
+    await recordUsage(env.DB, teamId, { workerRequests: 1, d1Writes: 2 });
     return jsonResponse({ id: jobId, status: 'queued', approved_by: sess.user.id, approved_at: now });
   }
 

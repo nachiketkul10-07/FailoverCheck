@@ -73,6 +73,7 @@ export async function handleTeamRoutes(req: Request, env: Env, url: URL): Promis
 
   if (req.method === 'POST' && path === '/api/v1/invitations/accept') {
     const sess = await requireSession(req, env);
+    await enforceD1DailyWriteCap(env);
     const body = (await req.json()) as { token?: string };
     const rawToken = (body.token || '').trim();
     if (!rawToken) {
@@ -104,20 +105,28 @@ export async function handleTeamRoutes(req: Request, env: Env, url: URL): Promis
     }
 
     const now = new Date().toISOString();
-    await env.DB.batch([
-      env.DB.prepare(
-        `INSERT INTO memberships (team_id, user_id, role, created_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT (team_id, user_id) DO NOTHING`
-      ).bind(inv.team_id, sess.user.id, inv.role, now),
-      env.DB.prepare('UPDATE invitations SET accepted_by = ?, accepted_at = ? WHERE id = ?').bind(
-        sess.user.id,
-        now,
-        inv.id
-      ),
-    ]);
+    // Atomic single-use consumption: only one concurrent caller can win this conditional UPDATE
+    const consume = await env.DB.prepare(
+      `UPDATE invitations
+       SET accepted_by = ?, accepted_at = ?
+       WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?`
+    )
+      .bind(sess.user.id, now, inv.id, now)
+      .run();
+    if (!consume.meta.changes) {
+      throw new HttpError(409, 'invitation_already_used', 'Invitation has already been accepted or expired');
+    }
+
+    await env.DB.prepare(
+      `INSERT INTO memberships (team_id, user_id, role, created_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (team_id, user_id) DO NOTHING`
+    )
+      .bind(inv.team_id, sess.user.id, inv.role, now)
+      .run();
     await recordAudit(env.DB, inv.team_id, sess.user.id, null, 'invitation.accepted', 'invitation', inv.id, {
       role: inv.role,
     });
+    await recordUsage(env.DB, inv.team_id, { workerRequests: 1, d1Writes: 3 });
     return jsonResponse({ team_id: inv.team_id, role: inv.role, status: 'accepted' });
   }
 

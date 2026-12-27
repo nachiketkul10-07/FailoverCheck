@@ -33,7 +33,7 @@ func LoadConfig(path string) (Config, error) {
 		return cfg, fmt.Errorf("parse agent config: %w", err)
 	}
 	if cfg.PollIntervalS <= 0 {
-		cfg.PollIntervalS = 15
+		cfg.PollIntervalS = 30
 	}
 	if cfg.DiscoveryIntervalS <= 0 {
 		cfg.DiscoveryIntervalS = 300

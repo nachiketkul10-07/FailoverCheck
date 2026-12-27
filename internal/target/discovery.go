@@ -5,12 +5,26 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
+
+var safeSchemaPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+func ValidateLabSchema(schema string) (string, error) {
+	s := strings.TrimSpace(schema)
+	if s == "" {
+		return "failovercheck_lab", nil
+	}
+	if !safeSchemaPattern.MatchString(s) {
+		return "", fmt.Errorf("invalid lab_schema %q: must match ^[a-z][a-z0-9_]{0,31}$", schema)
+	}
+	return s, nil
+}
 
 type TargetConfig struct {
 	WriterDSN               string   `json:"writer_dsn"`
@@ -22,6 +36,7 @@ type TargetConfig struct {
 	ToxiproxyURL            string   `json:"toxiproxy_url,omitempty"`
 	ToxiproxyPGProxy        string   `json:"toxiproxy_pg_proxy,omitempty"`
 	ToxiproxyDCSProxy       string   `json:"toxiproxy_dcs_proxy,omitempty"`
+	LabSchema               string   `json:"lab_schema,omitempty"`
 	AllowPrivilegedFailover bool     `json:"allow_privileged_failover,omitempty"`
 	PrimaryServiceUnit      string   `json:"primary_service_unit,omitempty"`
 }

@@ -1,10 +1,11 @@
 import { Env, HttpError } from '../types';
 
-// Conservative Cloudflare Free-tier caps:
-// - 50 MB D1 artifact cap (1% of 5 GB D1 Free storage, no R2 card required)
-// - 80,000 D1 writes/day cap (80% of 100,000/day D1 Free limit)
-const DEFAULT_D1_ARTIFACTS_MAX_BYTES = 50 * 1024 * 1024;
-const DEFAULT_D1_DAILY_WRITES_CAP = 80_000;
+// Application-level Free-tier safety thresholds (distinct from Cloudflare account limits:
+// 500 MB per Free D1 DB, 5 GB aggregate account storage, 100,000 rows written/day account-wide).
+// Note: These counters track estimated writes performed by this application and cannot
+// guarantee account-wide quota compliance if other services share the same Cloudflare account.
+const DEFAULT_D1_ARTIFACTS_MAX_BYTES = 50 * 1024 * 1024; // 50 MB cap
+const DEFAULT_D1_DAILY_WRITES_CAP = 80_000; // 20,000-row safety margin below 100k/day
 
 export function getFreeTierCaps(env: Env) {
   return {
@@ -19,20 +20,22 @@ export async function recordUsage(
   delta: { workerRequests?: number; d1Writes?: number; d1ArtifactBytes?: number }
 ): Promise<void> {
   const day = new Date().toISOString().slice(0, 10);
+  // +1 accounts for the usage_counters upsert write itself
+  const totalEstimatedWrites = (delta.d1Writes ?? 0) + 1;
   await db
     .prepare(
-      `INSERT INTO usage_counters (team_id, period_day, worker_requests, d1_writes, r2_bytes_stored, r2_ops)
-       VALUES (?, ?, ?, ?, ?, 0)
+      `INSERT INTO usage_counters (team_id, period_day, worker_requests, d1_writes, d1_artifact_bytes_stored)
+       VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (team_id, period_day) DO UPDATE SET
          worker_requests = worker_requests + excluded.worker_requests,
          d1_writes = d1_writes + excluded.d1_writes,
-         r2_bytes_stored = MAX(0, r2_bytes_stored + excluded.r2_bytes_stored)`
+         d1_artifact_bytes_stored = MAX(0, d1_artifact_bytes_stored + excluded.d1_artifact_bytes_stored)`
     )
     .bind(
       teamId,
       day,
       delta.workerRequests ?? 0,
-      delta.d1Writes ?? 0,
+      totalEstimatedWrites,
       delta.d1ArtifactBytes ?? 0
     )
     .run();
@@ -67,7 +70,7 @@ export async function enforceD1DailyWriteCap(env: Env): Promise<void> {
     throw new HttpError(
       429,
       'free_tier_d1_write_cap_reached',
-      'Daily D1 write safety cap reached to protect Cloudflare Free tier limits'
+      'Application daily D1 write safety cap reached (80,000 estimated writes)'
     );
   }
 }
