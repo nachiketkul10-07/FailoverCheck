@@ -1,0 +1,47 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "failovercheck-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2024-12-01",
+  "workers_dev": true,
+  "env": {
+    "staging": {
+      "name": "failovercheck-api-staging",
+      "vars": {
+        "ENVIRONMENT": "staging",
+        "FRONTEND_URL": "https://failovercheck-team-staging.pages.dev",
+        "GITHUB_CALLBACK_URL": "https://failovercheck-team-staging.pages.dev/api/v1/auth/github/callback",
+        "ALLOWED_ORIGINS": "https://failovercheck-team-staging.pages.dev,http://localhost:5173",
+        "FREE_TIER_D1_ARTIFACTS_MAX_BYTES": "52428800",
+        "FREE_TIER_D1_DAILY_WRITES_CAP": "80000"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "failovercheck-staging",
+          "database_id": "8c05ce7d-1ca2-432d-b3af-5cfb27109fc1",
+          "migrations_dir": "migrations"
+        }
+      ]
+    },
+    "production": {
+      "name": "failovercheck-api-prod",
+      "vars": {
+        "ENVIRONMENT": "production",
+        "FRONTEND_URL": "https://failovercheck.pages.dev",
+        "GITHUB_CALLBACK_URL": "https://failovercheck.pages.dev/api/v1/auth/github/callback",
+        "ALLOWED_ORIGINS": "https://failovercheck.pages.dev",
+        "FREE_TIER_D1_ARTIFACTS_MAX_BYTES": "52428800",
+        "FREE_TIER_D1_DAILY_WRITES_CAP": "90000"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "failovercheck-prod",
+          "database_id": "REPLACE_WITH_PROD_D1_ID",
+          "migrations_dir": "migrations"
+        }
+      ]
+    }
+  }
+}

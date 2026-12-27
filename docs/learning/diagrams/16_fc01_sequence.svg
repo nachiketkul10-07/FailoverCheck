@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 16: FC-01 Unexpected Primary Crash Sequence</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">SIGKILL primary -&gt; 10s lease expiry -&gt; replica promotion -&gt; HAProxy -&gt; SQL -&gt; rejoin</text>
+<line x1="250" y1="200.0" x2="300" y2="200.0" stroke="#DC2626" stroke-width="3"/>
+<polygon points="300,200.0 289.9,204.3 289.9,195.7" fill="#DC2626"/>
+<rect x="252.0" y="168.0" width="46.0" height="21.0" rx="4" fill="#FFFFFF" stroke="#DC2626"/>
+<text x="275.0" y="185.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#DC2626">Inject</text>
+<line x1="520" y1="200.0" x2="570" y2="200.0" stroke="#D97706" stroke-width="3"/>
+<polygon points="570,200.0 559.9,204.3 559.9,195.7" fill="#D97706"/>
+<rect x="527.5" y="168.0" width="35.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#D97706"/>
+<text x="545.0" y="182.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#D97706">TTL</text>
+<line x1="790" y1="200.0" x2="840" y2="200.0" stroke="#059669" stroke-width="3"/>
+<polygon points="840,200.0 829.9,204.3 829.9,195.7" fill="#059669"/>
+<rect x="782.5" y="168.0" width="65.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#059669"/>
+<text x="815.0" y="182.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#059669">Promote</text>
+<line x1="1060" y1="200.0" x2="1110" y2="200.0" stroke="#0D9488" stroke-width="3"/>
+<polygon points="1110,200.0 1099.9,204.3 1099.9,195.7" fill="#0D9488"/>
+<rect x="1054.5" y="168.0" width="61.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#0D9488"/>
+<text x="1085.0" y="182.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#0D9488">Recover</text>
+<rect x="40" y="150" width="210" height="100" rx="10" fill="#E0E7FF" stroke="#4F46E5" stroke-width="3"/>
+<text x="54" y="178" font-size="15" font-weight="bold" fill="#1E1B4B">1. Preflight &amp; Baseline</text>
+<text x="54" y="200" font-size="12" fill="#334155">Verify streaming WAL</text>
+<text x="54" y="218" font-size="12" fill="#334155">Start pgxpool writers</text>
+<rect x="300" y="150" width="220" height="100" rx="10" fill="#FEE2E2" stroke="#DC2626" stroke-width="3"/>
+<text x="314" y="178" font-size="15" font-weight="bold" fill="#7F1D1D">2. SIGKILL Primary</text>
+<text x="314" y="200" font-size="12" fill="#334155">s6-svc -o suppresses restart</text>
+<text x="314" y="218" font-size="12" fill="#334155">Kill patroni-a + pg-a</text>
+<rect x="570" y="150" width="220" height="100" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="584" y="178" font-size="15" font-weight="bold" fill="#78350F">3. Lease Expiry (~10s)</text>
+<text x="584" y="200" font-size="12" fill="#334155">etcd TTL hits 0</text>
+<text x="584" y="218" font-size="12" fill="#334155">patroni-b wins election</text>
+<rect x="840" y="150" width="220" height="100" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="854" y="178" font-size="15" font-weight="bold" fill="#064E3B">4. Promote &amp; Route</text>
+<text x="854" y="200" font-size="12" fill="#334155">pg-b becomes Primary</text>
+<text x="854" y="218" font-size="12" fill="#334155">HAProxy switches to :5433</text>
+<rect x="1110" y="150" width="210" height="100" rx="10" fill="#CCFBF1" stroke="#0D9488" stroke-width="3"/>
+<text x="1124" y="178" font-size="15" font-weight="bold" fill="#134E4A">5. Verify &amp; Rejoin</text>
+<text x="1124" y="200" font-size="12" fill="#334155">SQL write verified</text>
+<text x="1124" y="218" font-size="12" fill="#334155">pg-a rejoins as replica</text>
+<rect x="340" y="360" width="660" height="100" rx="10" fill="#F1F5F9" stroke="#64748B" stroke-width="3"/>
+<text x="354" y="388" font-size="15" font-weight="bold" fill="#0F172A">Measured Remote Render Free Run #1 (1c491cd7)</text>
+<text x="354" y="410" font-size="12" fill="#334155">Election: 9,513 ms | App RTO (first verified write): 9,196 ms | 252 ok / 73 fail | Cleanup: healthy</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 22: PostgreSQL Transaction Lifecycle</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">How ACID transactions guarantee all-or-nothing database changes</text>
+<line x1="290" y1="280.0" x2="360" y2="280.0" stroke="#059669" stroke-width="3"/>
+<polygon points="360,280.0 349.9,284.3 349.9,275.7" fill="#059669"/>
+<rect x="295.5" y="248.0" width="59.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#059669"/>
+<text x="325.0" y="262.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#059669">Execute</text>
+<line x1="610" y1="280.0" x2="680" y2="280.0" stroke="#D97706" stroke-width="3"/>
+<polygon points="680,280.0 669.9,284.3 669.9,275.7" fill="#D97706"/>
+<rect x="607.5" y="248.0" width="75.0" height="21.0" rx="4" fill="#FFFFFF" stroke="#D97706"/>
+<text x="645.0" y="265.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#D97706">Durability</text>
+<line x1="930" y1="280.0" x2="1000" y2="280.0" stroke="#059669" stroke-width="3"/>
+<polygon points="1000,280.0 989.9,284.3 989.9,275.7" fill="#059669"/>
+<rect x="937.5" y="248.0" width="55.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#059669"/>
+<text x="965.0" y="262.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#059669">Stream</text>
+<rect x="70" y="230" width="220" height="100" rx="10" fill="#E0E7FF" stroke="#4F46E5" stroke-width="3"/>
+<text x="84" y="258" font-size="15" font-weight="bold" fill="#1E1B4B">1. BEGIN</text>
+<text x="84" y="280" font-size="12" fill="#334155">Start atomic unit of work</text>
+<rect x="360" y="230" width="250" height="100" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="374" y="258" font-size="15" font-weight="bold" fill="#064E3B">2. INSERT + Constraints</text>
+<text x="374" y="280" font-size="12" fill="#334155">Check PRIMARY KEY (UUID)</text>
+<text x="374" y="298" font-size="12" fill="#334155">Write tuple &amp; WAL record</text>
+<rect x="680" y="230" width="250" height="100" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="694" y="258" font-size="15" font-weight="bold" fill="#78350F">3. COMMIT (or ROLLBACK)</text>
+<text x="694" y="280" font-size="12" fill="#334155">Flush WAL to disk</text>
+<text x="694" y="298" font-size="12" fill="#334155">Make change visible to all</text>
+<rect x="1000" y="230" width="250" height="100" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="1014" y="258" font-size="15" font-weight="bold" fill="#064E3B">4. Replicate to Standby</text>
+<text x="1014" y="280" font-size="12" fill="#334155">Stream WAL record to pg-b</text>
+<text x="1014" y="298" font-size="12" fill="#334155">for crash resilience</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 11: Toxiproxy Fault Injection</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">Independent proxies for PostgreSQL traffic (:15432) and Patroni-to-etcd DCS (:12379)</text>
+<line x1="290" y1="200.0" x2="380" y2="200.0" stroke="#7C3AED" stroke-width="3"/>
+<polygon points="380,200.0 369.9,204.3 369.9,195.7" fill="#7C3AED"/>
+<rect x="309.5" y="168.0" width="51.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#7C3AED"/>
+<text x="335.0" y="182.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#7C3AED">:15432</text>
+<line x1="700" y1="200.0" x2="820" y2="200.0" stroke="#7C3AED" stroke-width="3"/>
+<polygon points="820,200.0 809.9,204.3 809.9,195.7" fill="#7C3AED"/>
+<rect x="738.0" y="168.0" width="44.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#7C3AED"/>
+<text x="760.0" y="182.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#7C3AED">:6432</text>
+<line x1="290" y1="420.0" x2="380" y2="420.0" stroke="#D97706" stroke-width="3"/>
+<polygon points="380,420.0 369.9,424.3 369.9,415.7" fill="#D97706"/>
+<rect x="309.5" y="388.0" width="51.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#D97706"/>
+<text x="335.0" y="402.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#D97706">:12379</text>
+<line x1="700" y1="420.0" x2="820" y2="420.0" stroke="#D97706" stroke-width="3"/>
+<polygon points="820,420.0 809.9,424.3 809.9,415.7" fill="#D97706"/>
+<rect x="738.0" y="388.0" width="44.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#D97706"/>
+<text x="760.0" y="402.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#D97706">:2379</text>
+<rect x="60" y="150" width="230" height="100" rx="10" fill="#E0E7FF" stroke="#4F46E5" stroke-width="3"/>
+<text x="74" y="178" font-size="15" font-weight="bold" fill="#1E1B4B">Go pgxpool</text>
+<text x="74" y="200" font-size="12" fill="#334155">App database client</text>
+<rect x="380" y="150" width="320" height="100" rx="10" fill="#FEE2E2" stroke="#DC2626" stroke-width="3"/>
+<text x="394" y="178" font-size="15" font-weight="bold" fill="#7F1D1D">Toxiproxy &#x27;pg&#x27; (:15432)</text>
+<text x="394" y="200" font-size="12" fill="#334155">FC-03/05: Disable proxy</text>
+<text x="394" y="218" font-size="12" fill="#334155">FC-04: Inject latency toxic</text>
+<rect x="820" y="150" width="280" height="100" rx="10" fill="#EDE9FE" stroke="#7C3AED" stroke-width="3"/>
+<text x="834" y="178" font-size="15" font-weight="bold" fill="#4C1D95">HAProxy (:6432)</text>
+<text x="834" y="200" font-size="12" fill="#334155">Forwards to active Primary</text>
+<rect x="60" y="370" width="230" height="100" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="74" y="398" font-size="15" font-weight="bold" fill="#78350F">Patroni A &amp; B</text>
+<text x="74" y="420" font-size="12" fill="#334155">Leader lease renewals</text>
+<rect x="380" y="370" width="320" height="100" rx="10" fill="#FEE2E2" stroke="#DC2626" stroke-width="3"/>
+<text x="394" y="398" font-size="15" font-weight="bold" fill="#7F1D1D">Toxiproxy &#x27;dcs&#x27; (:12379)</text>
+<text x="394" y="420" font-size="12" fill="#334155">FC-07: Isolate DCS proxy</text>
+<text x="394" y="438" font-size="12" fill="#334155">Tests self-fencing safely</text>
+<rect x="820" y="370" width="280" height="100" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="834" y="398" font-size="15" font-weight="bold" fill="#78350F">etcd (:2379)</text>
+<text x="834" y="420" font-size="12" fill="#334155">Single-member DCS</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

@@ -1,0 +1,247 @@
+name: Cloudflare Team Platform CI
+
+on:
+  push:
+    branches: [feat/cloudflare-native-team-agent]
+  pull_request:
+    branches: [main, feat/cloudflare-native-team-agent]
+  workflow_dispatch:
+
+jobs:
+  go-backend-and-agent:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+      - name: Check gofmt
+        run: test -z "$(gofmt -l cmd internal)"
+      - name: Go vet and race tests
+        run: |
+          go vet ./...
+          go test -v -race ./...
+      - name: Build fc-agent for linux/amd64 and linux/arm64
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/fc-agent-linux-amd64 ./cmd/fc-agent
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/fc-agent-linux-arm64 ./cmd/fc-agent
+          sha256sum dist/fc-agent-linux-* > dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fc-agent-binaries
+          path: dist/
+
+  cloudflare-worker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Guard against accidental R2 provisioning in zero-cost deployment paths
+        run: |
+          if grep -rnE "wrangler r2|r2_buckets|REPORTS_BUCKET" cloudflare/scripts/ cloudflare/worker/wrangler.jsonc; then
+            echo "ERROR: Forbidden R2 dependency found in zero-cost deployment config/scripts"
+            exit 1
+          fi
+      - name: Validate all D1 migrations with sqlite3
+        run: |
+          sudo apt-get update && sudo apt-get install -y sqlite3
+          sqlite3 /tmp/test_d1.db < cloudflare/worker/migrations/0001_initial.sql
+          sqlite3 /tmp/test_d1.db < cloudflare/worker/migrations/0002_report_artifacts.sql
+          sqlite3 /tmp/test_d1.db < cloudflare/worker/migrations/0003_d1_artifact_naming.sql
+          sqlite3 /tmp/test_d1.db < cloudflare/worker/migrations/0004_hardening_tokens.sql
+          sqlite3 /tmp/test_d1.db ".tables"
+      - name: Worker typecheck and Vitest suite
+        working-directory: cloudflare/worker
+        run: |
+          npm install --no-audit --no-fund
+          npm run typecheck
+          npm test
+
+  frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Frontend test and production build
+        working-directory: frontend
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+  native-linux-pg-integration:
+    runs-on: ubuntu-24.04
+    needs: [go-backend-and-agent, cloudflare-worker]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install native PostgreSQL (no Docker)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql postgresql-client
+      - name: Start native PG primary+replica + local Wrangler Worker and run full cloud-to-agent E2E (FC-06 & FC-05)
+        run: |
+          PG_BIN="$(dirname "$(find /usr/lib/postgresql -name initdb | head -n1)")"
+          sudo -u postgres mkdir -p /tmp/fc-pg-a /tmp/fc-pg-b
+          sudo -u postgres "$PG_BIN/initdb" -D /tmp/fc-pg-a -U postgres --auth=trust
+          sudo -u postgres bash -c "cat >> /tmp/fc-pg-a/postgresql.conf <<'EOF'
+          port = 15432
+          wal_level = replica
+          max_wal_senders = 4
+          listen_addresses = '127.0.0.1'
+          unix_socket_directories = '/tmp'
+          EOF"
+          sudo -u postgres bash -c "echo 'host replication postgres 127.0.0.1/32 trust' >> /tmp/fc-pg-a/pg_hba.conf"
+          sudo -u postgres "$PG_BIN/pg_ctl" -D /tmp/fc-pg-a -l /tmp/pg-a.log start
+
+          sudo -u postgres "$PG_BIN/pg_basebackup" -h 127.0.0.1 -p 15432 -U postgres -D /tmp/fc-pg-b -Fp -Xs -R
+          sudo -u postgres chmod 0700 /tmp/fc-pg-b
+          sudo -u postgres bash -c "echo 'port = 15433' >> /tmp/fc-pg-b/postgresql.conf"
+          sudo -u postgres "$PG_BIN/pg_ctl" -D /tmp/fc-pg-b -l /tmp/pg-b.log start || { cat /tmp/pg-b.log; exit 1; }
+
+          # Start local Cloudflare Worker + D1
+          cd cloudflare/worker
+          npm install --no-audit --no-fund
+          npx wrangler d1 migrations apply failovercheck-staging --env staging --local
+          npx wrangler dev --env staging --local --port 8787 > /tmp/wrangler.log 2>&1 &
+          WRANGLER_PID=$!
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8787/health/live | grep -q '"alive"'; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8787/api/v1/health | grep -q '"ready"'
+
+          # Start local Cloudflare Pages + Pages Functions proxy on :8788 (same-origin E2E)
+          cd ../../frontend
+          npm ci
+          npm run build
+          ../cloudflare/worker/node_modules/.bin/wrangler pages dev dist --port 8788 --binding WORKER_API_URL=http://127.0.0.1:8787 > /tmp/pages.log 2>&1 &
+          PAGES_PID=$!
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8788/ | grep -q "FailoverCheck"; then break; fi
+            sleep 1
+          done
+          curl -sf --compressed http://127.0.0.1:8788/api/v1/health | grep -q '"ready"' || { echo "=== /api/v1/health ==="; curl -sS --compressed -i http://127.0.0.1:8788/api/v1/health; echo ""; echo "=== /tmp/pages.log ==="; cat /tmp/pages.log; echo "=== /tmp/wrangler.log ==="; cat /tmp/wrangler.log; exit 1; }
+          cd ../cloudflare/worker
+
+          # Seed user + session + team + environment + agent enrollment via local D1
+          TOK_HASH=$(python3 -c "import hashlib; print(hashlib.sha256(b'ci-sess-tok').hexdigest())")
+          EVE_HASH=$(python3 -c "import hashlib; print(hashlib.sha256(b'ci-eve-tok').hexdigest())")
+          EXP="2099-01-01T00:00:00Z"
+          NOW="2026-12-27T00:00:00Z"
+          npx wrangler d1 execute failovercheck-staging --env staging --local --command "
+            INSERT INTO users (id, github_id, github_login, display_name, created_at) VALUES ('u1','1','ci-op','CI Op','$NOW'), ('u2','2','ci-eve','Eve','$NOW');
+            INSERT INTO sessions (id, user_id, token_hash, csrf_token, expires_at, created_at) VALUES ('s1','u1','$TOK_HASH','ci-csrf','$EXP','$NOW'), ('s2','u2','$EVE_HASH','eve-csrf','$EXP','$NOW');
+            INSERT INTO teams (id, name, slug, created_by, created_at) VALUES ('t1','CI Team','ci-team','u1','$NOW');
+            INSERT INTO memberships (team_id, user_id, role, created_at) VALUES ('t1','u1','owner','$NOW');
+            INSERT INTO environments (id, team_id, name, env_class, is_destructive_enabled, require_two_person_approval, created_by, created_at) VALUES ('e1','t1','native-pg','staging',0,0,'u1','$NOW');
+          "
+
+          # Create agent enrollment via same-origin Pages Functions proxy (:8788)
+          ENROLL_JSON=$(curl -sf --compressed -X POST http://127.0.0.1:8788/api/v1/teams/t1/agents \
+            -H "Cookie: fc_session=ci-sess-tok" -H "X-CSRF-Token: ci-csrf" -H "Content-Type: application/json" \
+            -d '{"environment_id":"e1","name":"ci-native-agent"}')
+          ENROLL_CODE=$(echo "$ENROLL_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['enrollment_code'])")
+
+          cd ../..
+          cat > /tmp/fc-agent-test.json <<'EOF'
+          {
+            "cloud_api_url": "http://127.0.0.1:8788",
+            "state_path": "/tmp/fc-agent-state.json",
+            "poll_interval_sec": 2,
+            "target": {
+              "writer_dsn": "postgres://postgres@127.0.0.1:15432/postgres?sslmode=disable",
+              "reader_dsn": "postgres://postgres@127.0.0.1:15433/postgres?sslmode=disable",
+              "lab_schema": "failovercheck_lab"
+            }
+          }
+          EOF
+
+          go build -o /tmp/fc-agent ./cmd/fc-agent
+          /tmp/fc-agent enroll --config /tmp/fc-agent-test.json --cloud http://127.0.0.1:8788 --code "$ENROLL_CODE"
+          /tmp/fc-agent discover --config /tmp/fc-agent-test.json | tee /tmp/discover.json
+          python3 -c '
+          import json
+          d = json.load(open("/tmp/discover.json"))
+          assert d["capabilities"]["postgres_connected"] is True
+          assert d["capabilities"]["has_replica"] is True
+          assert d["reader_read_only"] is True
+          print("Discovery verified:", d["pg_topology_type"], d["capabilities"]["pg_version"])
+          '
+
+          /tmp/fc-agent run --config /tmp/fc-agent-test.json > /tmp/fc-agent.log 2>&1 &
+          AGENT_PID=$!
+          sleep 3
+
+          # Verify cross-team isolation (u2/Eve must get 403) and CSRF check through Pages proxy (:8788)
+          EVE_CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "Cookie: fc_session=ci-eve-tok" http://127.0.0.1:8788/api/v1/teams/t1/jobs)
+          test "$EVE_CODE" = "403"
+          CSRF_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Cookie: fc_session=ci-sess-tok" -H "Content-Type: application/json" -d '{"environment_id":"e1","scenario_id":"fc-06-replication-health"}' http://127.0.0.1:8788/api/v1/teams/t1/jobs)
+          test "$CSRF_CODE" = "403"
+
+          # Submit and verify FC-06 (read-only) and FC-05 (isolated failovercheck_lab schema) via Pages proxy (:8788)
+          for SCEN in fc-06-replication-health fc-05-tx-uncertainty; do
+            JOB_ID=$(curl -sf --compressed -X POST http://127.0.0.1:8788/api/v1/teams/t1/jobs \
+              -H "Cookie: fc_session=ci-sess-tok" -H "X-CSRF-Token: ci-csrf" -H "Content-Type: application/json" \
+              -d "{\"environment_id\":\"e1\",\"scenario_id\":\"$SCEN\"}" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+            echo "Submitted $SCEN -> job $JOB_ID"
+            for i in $(seq 1 30); do
+              STATUS=$(curl -sf --compressed -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8788/api/v1/teams/t1/jobs/$JOB_ID" | python3 -c "import sys,json; print(json.load(sys.stdin)['job']['status'])")
+              if [ "$STATUS" = "passed" ] || [ "$STATUS" = "failed" ]; then break; fi
+              sleep 1
+            done
+            echo "Job $JOB_ID terminal status: $STATUS"
+            test "$STATUS" = "passed"
+            REP_ID=$(curl -sf --compressed -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8788/api/v1/teams/t1/jobs/$JOB_ID" | python3 -c "import sys,json; print(json.load(sys.stdin)['report']['id'])")
+            curl -sf --compressed -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8788/api/v1/teams/t1/reports/$REP_ID?format=json" > "/tmp/rep-$JOB_ID.json"
+            go run ./cmd/fc-verify "/tmp/rep-$JOB_ID.json"
+          done
+
+          # Verify fc_workload_ops was created ONLY inside failovercheck_lab (NOT public) and cleaned up
+          PUBLIC_EXISTS=$(sudo -u postgres psql -h 127.0.0.1 -p 15432 -U postgres -tAc "SELECT to_regclass('public.fc_workload_ops');")
+          test -z "$PUBLIC_EXISTS"
+          LAB_ROWS=$(sudo -u postgres psql -h 127.0.0.1 -p 15432 -U postgres -tAc "SELECT COUNT(*) FROM failovercheck_lab.fc_workload_ops;")
+          test "$LAB_ROWS" = "0"
+
+          kill $AGENT_PID $PAGES_PID $WRANGLER_PID || true
+          sudo -u postgres "$PG_BIN/pg_ctl" -D /tmp/fc-pg-b stop
+          sudo -u postgres "$PG_BIN/pg_ctl" -D /tmp/fc-pg-a stop
+
+  deploy-staging:
+    runs-on: ubuntu-24.04
+    needs: [go-backend-and-agent, cloudflare-worker, frontend, native-linux-pg-integration]
+    if: github.event_name == 'workflow_dispatch' && vars.CLOUDFLARE_STAGING_ENABLED == 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Apply D1 staging migrations and deploy Worker
+        working-directory: cloudflare/worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npm ci
+          npx wrangler d1 migrations apply failovercheck-staging --env staging --remote
+          npx wrangler deploy --env staging
+      - name: Build and deploy Cloudflare Pages staging (same-origin Pages Functions proxy)
+        working-directory: frontend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npm ci
+          npm run build
+          npx wrangler pages deploy dist --project-name=failovercheck-team-staging

@@ -15,6 +15,8 @@ import { ReportsPage } from './pages/ReportsPage';
 import { TopologyPage } from './pages/TopologyPage';
 import { DocsPage } from './pages/DocsPage';
 import { SystemStatusPage } from './pages/SystemStatusPage';
+import { TeamWorkspacePage } from './pages/TeamWorkspacePage';
+import { EnvironmentsPage } from './pages/EnvironmentsPage';
 import './style.css';
 
 const queryClient = new QueryClient({
@@ -71,6 +73,8 @@ export function AppRoutes() {
             />
           }
         />
+        <Route path="/team" element={<TeamWorkspacePage />} />
+        <Route path="/environments" element={<EnvironmentsPage />} />
         <Route path="/playground" element={<PlaygroundPage status={statusQ.data} />} />
         <Route path="/runs/:runId" element={<LiveRunPage />} />
         <Route path="/analytics" element={<AnalyticsPage metrics={metricsQ.data} />} />

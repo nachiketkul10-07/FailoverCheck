@@ -308,7 +308,16 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 		return
 	}
 
-	wl := workload.NewRunner(pool, run.ID)
+	wl, err := workload.NewRunnerInSchema(pool, run.ID, "failovercheck_lab")
+	if err != nil {
+		o.failRun(run, "invalid_lab_schema", err)
+		return
+	}
+	defer func() {
+		cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = pool.Exec(cCtx, "DELETE FROM failovercheck_lab.fc_workload_ops WHERE run_id = $1", run.ID)
+	}()
 	wl.SetPhase(models.RunBaseline)
 	wlCtx, wlCancel := context.WithCancel(ctx)
 	wlDone := make(chan struct{})
@@ -642,11 +651,16 @@ func (o *Orchestrator) runPlannedSwitchover(ctx context.Context, run *models.Tes
 	}
 	wl.PauseWrites()
 
-	// Deterministically wait for every previously admitted in-flight SQL query to finish,
-	// then reset idle pool connections so HAProxy scur drains to 0.
+	// Deterministically wait for every previously admitted in-flight SQL query to finish;
+	// if any operation remains in flight when the drain deadline expires, abort safely
+	// without resetting the pool or triggering switchover.
 	drainWaitCtx, cancelDrainWait := context.WithTimeout(ctx, 3*time.Second)
-	_ = wl.WaitDrained(drainWaitCtx)
+	drainErr := wl.WaitDrained(drainWaitCtx)
 	cancelDrainWait()
+	if drainErr != nil || wl.InFlight() != 0 {
+		wl.ResumeWrites()
+		return st, fmt.Errorf("in-flight workload operations did not drain before switchover (in_flight=%d): %w", wl.InFlight(), drainErr)
+	}
 	if pool := o.mgr.Pool(); pool != nil {
 		pool.Reset()
 	}

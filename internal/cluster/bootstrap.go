@@ -299,7 +299,7 @@ func newResilientPool(ctx context.Context, dsn string, maxConns int32) (*pgxpool
 		KeepAlive: 5 * time.Second,
 	}
 	poolCfg.MaxConns = maxConns
-	poolCfg.MinConns = 1
+	poolCfg.MinConns = 0
 	poolCfg.MaxConnLifetime = 5 * time.Minute
 	poolCfg.MaxConnIdleTime = 2 * time.Minute
 	poolCfg.HealthCheckPeriod = 2 * time.Second
@@ -330,7 +330,8 @@ func (m *Manager) ensureSchema(ctx context.Context) error {
 	defer appConn.Close(ctx)
 
 	_, err = appConn.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS fc_workload_ops (
+		CREATE SCHEMA IF NOT EXISTS failovercheck_lab;
+		CREATE TABLE IF NOT EXISTS failovercheck_lab.fc_workload_ops (
 			operation_id UUID PRIMARY KEY,
 			run_id UUID NOT NULL,
 			client_id TEXT NOT NULL,
@@ -341,7 +342,7 @@ func (m *Manager) ensureSchema(ctx context.Context) error {
 			served_by_port INT NOT NULL,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		);
-		CREATE INDEX IF NOT EXISTS idx_fc_workload_run ON fc_workload_ops (run_id, seq);
+		CREATE INDEX IF NOT EXISTS idx_fc_workload_run ON failovercheck_lab.fc_workload_ops (run_id, seq);
 	`)
 	return err
 }

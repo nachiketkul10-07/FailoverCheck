@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 13: Inside the 512MB Docker Container (s6 Supervision)</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">All processes run under the postgres UID inside one Render Free container (~373 MB peak)</text>
+<line x1="480" y1="155.0" x2="240" y2="335.0" stroke="#D97706" stroke-width="3"/>
+<polygon points="240,335.0 245.5,325.5 250.7,332.3" fill="#D97706"/>
+<line x1="480" y1="155.0" x2="465" y2="335.0" stroke="#059669" stroke-width="3"/>
+<polygon points="465,335.0 461.6,324.5 470.1,325.3" fill="#059669"/>
+<line x1="650.0" y1="200" x2="590.0" y2="280" stroke="#059669" stroke-width="3"/>
+<polygon points="590.0,280 592.7,269.3 599.5,274.5" fill="#059669"/>
+<line x1="650.0" y1="200" x2="810.0" y2="280" stroke="#7C3AED" stroke-width="3"/>
+<polygon points="810.0,280 799.0,279.3 802.9,271.6" fill="#7C3AED"/>
+<line x1="820" y1="155.0" x2="930" y2="335.0" stroke="#7C3AED" stroke-width="3"/>
+<polygon points="930,335.0 921.1,328.6 928.4,324.1" fill="#7C3AED"/>
+<line x1="820" y1="155.0" x2="1145" y2="335.0" stroke="#4F46E5" stroke-width="3"/>
+<polygon points="1145,335.0 1134.1,333.8 1138.2,326.3" fill="#4F46E5"/>
+<rect x="480" y="110" width="340" height="90" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="494" y="138" font-size="15" font-weight="bold" fill="#78350F">PID 1: s6-svscan /run/service</text>
+<text x="494" y="160" font-size="12" fill="#334155">Runs as postgres UID · Manages 6 child services</text>
+<rect x="50" y="280" width="190" height="110" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="64" y="308" font-size="15" font-weight="bold" fill="#78350F">etcd</text>
+<text x="64" y="330" font-size="12" fill="#334155">:2379 / :2380</text>
+<text x="64" y="348" font-size="12" fill="#334155">~32 MB RSS</text>
+<rect x="265" y="280" width="200" height="110" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="279" y="308" font-size="15" font-weight="bold" fill="#064E3B">patroni-a + pg-a</text>
+<text x="279" y="330" font-size="12" fill="#334155">:8008 / :5432</text>
+<text x="279" y="348" font-size="12" fill="#334155">shared_buffers=16MB</text>
+<rect x="490" y="280" width="200" height="110" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="504" y="308" font-size="15" font-weight="bold" fill="#064E3B">patroni-b + pg-b</text>
+<text x="504" y="330" font-size="12" fill="#334155">:8009 / :5433</text>
+<text x="504" y="348" font-size="12" fill="#334155">shared_buffers=16MB</text>
+<rect x="715" y="280" width="190" height="110" rx="10" fill="#EDE9FE" stroke="#7C3AED" stroke-width="3"/>
+<text x="729" y="308" font-size="15" font-weight="bold" fill="#4C1D95">haproxy</text>
+<text x="729" y="330" font-size="12" fill="#334155">:6432 / :6433</text>
+<text x="729" y="348" font-size="12" fill="#334155">~22 MB RSS</text>
+<rect x="930" y="280" width="190" height="110" rx="10" fill="#EDE9FE" stroke="#7C3AED" stroke-width="3"/>
+<text x="944" y="308" font-size="15" font-weight="bold" fill="#4C1D95">toxiproxy</text>
+<text x="944" y="330" font-size="12" fill="#334155">:15432 / :12379</text>
+<text x="944" y="348" font-size="12" fill="#334155">~9 MB RSS</text>
+<rect x="1145" y="280" width="180" height="110" rx="10" fill="#E0E7FF" stroke="#4F46E5" stroke-width="3"/>
+<text x="1159" y="308" font-size="15" font-weight="bold" fill="#1E1B4B">failovercheck</text>
+<text x="1159" y="330" font-size="12" fill="#334155">Go API :$PORT</text>
+<text x="1159" y="348" font-size="12" fill="#334155">~15 MB RSS</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

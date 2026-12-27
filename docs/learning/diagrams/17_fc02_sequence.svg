@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 17: FC-02 Planned Switchover Sequence</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">Bounded 2s drain -&gt; Patroni /switchover -&gt; graceful demotion -&gt; zero-loss handoff</text>
+<line x1="290" y1="275.0" x2="370" y2="275.0" stroke="#7C3AED" stroke-width="3"/>
+<polygon points="370,275.0 359.9,279.3 359.9,270.7" fill="#7C3AED"/>
+<rect x="307.0" y="243.0" width="46.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#7C3AED"/>
+<text x="330.0" y="257.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#7C3AED">Drain</text>
+<line x1="610" y1="275.0" x2="690" y2="275.0" stroke="#D97706" stroke-width="3"/>
+<polygon points="690,275.0 679.9,279.3 679.9,270.7" fill="#D97706"/>
+<rect x="610.0" y="243.0" width="80.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#D97706"/>
+<text x="650.0" y="257.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#D97706">Switchover</text>
+<line x1="930" y1="275.0" x2="1010" y2="275.0" stroke="#0D9488" stroke-width="3"/>
+<polygon points="1010,275.0 999.9,279.3 999.9,270.7" fill="#0D9488"/>
+<rect x="945.0" y="243.0" width="50.0" height="21.0" rx="4" fill="#FFFFFF" stroke="#0D9488"/>
+<text x="970.0" y="260.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#0D9488">Verify</text>
+<rect x="60" y="220" width="230" height="110" rx="10" fill="#EDE9FE" stroke="#7C3AED" stroke-width="3"/>
+<text x="74" y="248" font-size="15" font-weight="bold" fill="#4C1D95">1. Verify Lag &amp; Drain</text>
+<text x="74" y="270" font-size="12" fill="#334155">Check replica streaming</text>
+<text x="74" y="288" font-size="12" fill="#334155">2s bounded drain window</text>
+<rect x="370" y="220" width="240" height="110" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="384" y="248" font-size="15" font-weight="bold" fill="#78350F">2. POST /switchover</text>
+<text x="384" y="270" font-size="12" fill="#334155">Tell Patroni leader to</text>
+<text x="384" y="288" font-size="12" fill="#334155">hand off to candidate</text>
+<rect x="690" y="220" width="240" height="110" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="704" y="248" font-size="15" font-weight="bold" fill="#064E3B">3. Graceful Handoff</text>
+<text x="704" y="270" font-size="12" fill="#334155">Old leader flushes WAL</text>
+<text x="704" y="288" font-size="12" fill="#334155">Candidate promotes</text>
+<rect x="1010" y="220" width="250" height="110" rx="10" fill="#CCFBF1" stroke="#0D9488" stroke-width="3"/>
+<text x="1024" y="248" font-size="15" font-weight="bold" fill="#134E4A">4. Verify R/W &amp; Invariants</text>
+<text x="1024" y="270" font-size="12" fill="#334155">Writer :6432 -&gt; new primary</text>
+<text x="1024" y="288" font-size="12" fill="#334155">Reader :6433 -&gt; old primary</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

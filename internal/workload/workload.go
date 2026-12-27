@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -65,10 +66,12 @@ var (
 type Runner struct {
 	pool            *pgxpool.Pool
 	runID           string
+	tableRef        string
 	mu              sync.Mutex
 	rtoMu           sync.Mutex
 	admitMu         sync.Mutex
 	admitCond       *sync.Cond
+	onWaitEnter     func()
 	ops             []OpRecord
 	seqGen          atomic.Int64
 	inFlight        int64
@@ -80,14 +83,67 @@ type Runner struct {
 	firstAfterFault *time.Time
 }
 
+var identPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// ValidateIdentifier validates a single PostgreSQL schema or table identifier.
+func ValidateIdentifier(ident string) (string, error) {
+	s := strings.TrimSpace(ident)
+	if !identPattern.MatchString(s) {
+		return "", fmt.Errorf("invalid postgresql identifier %q", ident)
+	}
+	return s, nil
+}
+
+// ValidateTableRef validates an unqualified table name or schema.table reference.
+func ValidateTableRef(tableRef string) (string, error) {
+	s := strings.TrimSpace(tableRef)
+	parts := strings.Split(s, ".")
+	switch len(parts) {
+	case 1:
+		return ValidateIdentifier(parts[0])
+	case 2:
+		schema, err := ValidateIdentifier(parts[0])
+		if err != nil {
+			return "", err
+		}
+		if schema == "public" {
+			return "", fmt.Errorf("refusing qualified table reference in public schema: %q", tableRef)
+		}
+		tbl, err := ValidateIdentifier(parts[1])
+		if err != nil {
+			return "", err
+		}
+		return schema + "." + tbl, nil
+	default:
+		return "", fmt.Errorf("invalid table reference %q", tableRef)
+	}
+}
+
 func NewRunner(pool *pgxpool.Pool, runID string) *Runner {
+	r, _ := NewRunnerInSchema(pool, runID, "")
+	return r
+}
+
+func NewRunnerInSchema(pool *pgxpool.Pool, runID, schema string) (*Runner, error) {
+	tableRef := "fc_workload_ops"
+	if strings.TrimSpace(schema) != "" {
+		safeSchema, err := ValidateIdentifier(schema)
+		if err != nil {
+			return nil, err
+		}
+		if safeSchema == "public" {
+			return nil, fmt.Errorf("refusing customer workload runner in public schema")
+		}
+		tableRef = safeSchema + ".fc_workload_ops"
+	}
 	r := &Runner{
-		pool:  pool,
-		runID: runID,
+		pool:     pool,
+		runID:    runID,
+		tableRef: tableRef,
 	}
 	r.admitCond = sync.NewCond(&r.admitMu)
 	r.currentPhase.Store(models.RunBaseline)
-	return r
+	return r, nil
 }
 
 func (r *Runner) SetPhase(phase models.RunState) {
@@ -156,6 +212,9 @@ func (r *Runner) WaitDrained(ctx context.Context) error {
 	for r.inFlight > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if r.onWaitEnter != nil {
+			r.onWaitEnter()
 		}
 		r.admitCond.Wait()
 	}
@@ -245,11 +304,11 @@ func (r *Runner) execOne(ctx context.Context, workerID int) {
 
 	invokedAt := time.Now().UTC()
 	var port int
-	err := r.pool.QueryRow(opCtx, `
-		INSERT INTO fc_workload_ops (operation_id, run_id, client_id, seq, payload_hash, payload, phase, served_by_port)
+	err := r.pool.QueryRow(opCtx, fmt.Sprintf(`
+		INSERT INTO %s (operation_id, run_id, client_id, seq, payload_hash, payload, phase, served_by_port)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, inet_server_port())
 		RETURNING served_by_port
-	`, opID, r.runID, clientID, seq, pHash, payload, string(phase)).Scan(&port)
+	`, r.tableRef), opID, r.runID, clientID, seq, pHash, payload, string(phase)).Scan(&port)
 	completedAt := time.Now().UTC()
 	latMs := float64(completedAt.Sub(invokedAt).Microseconds()) / 1000.0
 
@@ -333,7 +392,7 @@ func (r *Runner) ReconcileAndTestDuplicates(ctx context.Context) Result {
 
 			var foundHash string
 			qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			err := r.pool.QueryRow(qCtx, "SELECT payload_hash FROM fc_workload_ops WHERE operation_id = $1", op.OperationID).Scan(&foundHash)
+			err := r.pool.QueryRow(qCtx, fmt.Sprintf("SELECT payload_hash FROM %s WHERE operation_id = $1", r.tableRef), op.OperationID).Scan(&foundHash)
 			cancel()
 			if err == nil && foundHash == op.PayloadHash {
 				res.AcknowledgedRecovered++
@@ -360,7 +419,7 @@ func (r *Runner) ReconcileAndTestDuplicates(ctx context.Context) Result {
 
 				var foundHash string
 				qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-				err := r.pool.QueryRow(qCtx, "SELECT payload_hash FROM fc_workload_ops WHERE operation_id = $1", op.OperationID).Scan(&foundHash)
+				err := r.pool.QueryRow(qCtx, fmt.Sprintf("SELECT payload_hash FROM %s WHERE operation_id = $1", r.tableRef), op.OperationID).Scan(&foundHash)
 				cancel()
 				if err == nil && foundHash == op.PayloadHash {
 					res.UncertainCommitted++
@@ -375,10 +434,10 @@ func (r *Runner) ReconcileAndTestDuplicates(ctx context.Context) Result {
 					if retriedAbsentCount < 3 {
 						retriedAbsentCount++
 						retryCtx, rCancel := context.WithTimeout(ctx, 2*time.Second)
-						_, rErr := r.pool.Exec(retryCtx, `
-							INSERT INTO fc_workload_ops (operation_id, run_id, client_id, seq, payload_hash, payload, phase, served_by_port)
+						_, rErr := r.pool.Exec(retryCtx, fmt.Sprintf(`
+							INSERT INTO %s (operation_id, run_id, client_id, seq, payload_hash, payload, phase, served_by_port)
 							VALUES ($1, $2, $3, $4, $5, $6, 'reconcile_retry', inet_server_port())
-						`, op.OperationID, r.runID, op.ClientID, op.Seq, op.PayloadHash, op.Payload)
+						`, r.tableRef), op.OperationID, r.runID, op.ClientID, op.Seq, op.PayloadHash, op.Payload)
 						rCancel()
 						if rErr == nil {
 							trace.FinalDBPresent = true
@@ -402,7 +461,7 @@ func (r *Runner) ReconcileAndTestDuplicates(ctx context.Context) Result {
 	// Test duplicate prevention & payload-mismatch validation via application-level idempotent helper
 	if sampleConfirmed.OperationID != "" {
 		dupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		errIdent := ExecIdempotentWrite(dupCtx, r.pool, sampleConfirmed.OperationID, r.runID, sampleConfirmed.ClientID, 0, sampleConfirmed.Payload, "cleanup")
+		errIdent := ExecIdempotentWriteInTable(dupCtx, r.pool, r.tableRef, sampleConfirmed.OperationID, r.runID, sampleConfirmed.ClientID, 0, sampleConfirmed.Payload, "cleanup")
 		cancel()
 		if errors.Is(errIdent, ErrDuplicateOperation) {
 			res.DuplicateBlockedCount++
@@ -416,7 +475,7 @@ func (r *Runner) ReconcileAndTestDuplicates(ctx context.Context) Result {
 
 		mismatchPayload := sampleConfirmed.Payload + "-mutated"
 		mCtx, mCancel := context.WithTimeout(ctx, 2*time.Second)
-		errMismatch := ExecIdempotentWrite(mCtx, r.pool, sampleConfirmed.OperationID, r.runID, sampleConfirmed.ClientID, 0, mismatchPayload, "mismatch_test")
+		errMismatch := ExecIdempotentWriteInTable(mCtx, r.pool, r.tableRef, sampleConfirmed.OperationID, r.runID, sampleConfirmed.ClientID, 0, mismatchPayload, "mismatch_test")
 		mCancel()
 		if errors.Is(errMismatch, ErrPayloadMismatch) {
 			res.PayloadMismatchCount++
@@ -435,14 +494,23 @@ func (r *Runner) ReconcileAndTestDuplicates(ctx context.Context) Result {
 	return res
 }
 
-// ExecIdempotentWrite inserts an operation and, on 23505 conflict, distinguishes
-// an identical-payload duplicate retry from a payload-mismatch reuse.
+// ExecIdempotentWrite inserts an operation into fc_workload_ops and classifies 23505 conflicts.
 func ExecIdempotentWrite(ctx context.Context, pool *pgxpool.Pool, opID, runID, clientID string, seq int, payload, phase string) error {
+	return ExecIdempotentWriteInTable(ctx, pool, "fc_workload_ops", opID, runID, clientID, seq, payload, phase)
+}
+
+// ExecIdempotentWriteInTable inserts an operation into the specified qualified table
+// and, on 23505 conflict, distinguishes an identical-payload duplicate retry from a payload-mismatch reuse.
+func ExecIdempotentWriteInTable(ctx context.Context, pool *pgxpool.Pool, tableRef, opID, runID, clientID string, seq int, payload, phase string) error {
+	safeTable, err := ValidateTableRef(tableRef)
+	if err != nil {
+		return err
+	}
 	pHash := hashPayload(payload)
-	_, err := pool.Exec(ctx, `
-		INSERT INTO fc_workload_ops (operation_id, run_id, client_id, seq, payload_hash, payload, phase, served_by_port)
+	_, err = pool.Exec(ctx, fmt.Sprintf(`
+		INSERT INTO %s (operation_id, run_id, client_id, seq, payload_hash, payload, phase, served_by_port)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, inet_server_port())
-	`, opID, runID, clientID, seq, pHash, payload, phase)
+	`, safeTable), opID, runID, clientID, seq, pHash, payload, phase)
 	if err == nil {
 		return nil
 	}
@@ -451,7 +519,7 @@ func ExecIdempotentWrite(ctx context.Context, pool *pgxpool.Pool, opID, runID, c
 		return err
 	}
 	var storedHash string
-	if qErr := pool.QueryRow(ctx, "SELECT payload_hash FROM fc_workload_ops WHERE operation_id = $1", opID).Scan(&storedHash); qErr != nil {
+	if qErr := pool.QueryRow(ctx, fmt.Sprintf("SELECT payload_hash FROM %s WHERE operation_id = $1", safeTable), opID).Scan(&storedHash); qErr != nil {
 		return qErr
 	}
 	return ClassifyConflict(pHash, storedHash)

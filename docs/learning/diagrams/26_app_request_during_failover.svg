@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 26: Application Request Lifecycle During Failover</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">Why Patroni promotion time (election) is shorter than total Application RTO</text>
+<line x1="260" y1="275.0" x2="310" y2="275.0" stroke="#DC2626" stroke-width="3"/>
+<polygon points="310,275.0 299.9,279.3 299.9,270.7" fill="#DC2626"/>
+<rect x="262.0" y="243.0" width="46.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#DC2626"/>
+<text x="285.0" y="257.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#DC2626">Crash</text>
+<line x1="530" y1="275.0" x2="580" y2="275.0" stroke="#D97706" stroke-width="3"/>
+<polygon points="580,275.0 569.9,279.3 569.9,270.7" fill="#D97706"/>
+<rect x="534.5" y="243.0" width="41.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#D97706"/>
+<text x="555.0" y="257.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#D97706">Elect</text>
+<line x1="800" y1="275.0" x2="850" y2="275.0" stroke="#7C3AED" stroke-width="3"/>
+<polygon points="850,275.0 839.9,279.3 839.9,270.7" fill="#7C3AED"/>
+<rect x="801.0" y="243.0" width="48.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#7C3AED"/>
+<text x="825.0" y="257.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#7C3AED">Route</text>
+<line x1="1070" y1="275.0" x2="1120" y2="275.0" stroke="#0D9488" stroke-width="3"/>
+<polygon points="1120,275.0 1109.9,279.3 1109.9,270.7" fill="#0D9488"/>
+<rect x="1065.5" y="243.0" width="59.0" height="19.0" rx="4" fill="#FFFFFF" stroke="#0D9488"/>
+<text x="1095.0" y="258.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#0D9488">SQL OK</text>
+<rect x="50" y="220" width="210" height="110" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="64" y="248" font-size="15" font-weight="bold" fill="#064E3B">Before Crash</text>
+<text x="64" y="270" font-size="12" fill="#334155">Writes succeed in ~2-10ms</text>
+<text x="64" y="288" font-size="12" fill="#334155">on PostgreSQL A</text>
+<rect x="310" y="220" width="220" height="110" rx="10" fill="#FEE2E2" stroke="#DC2626" stroke-width="3"/>
+<text x="324" y="248" font-size="15" font-weight="bold" fill="#7F1D1D">During Lease Expiry</text>
+<text x="324" y="270" font-size="12" fill="#334155">Requests fail or timeout</text>
+<text x="324" y="288" font-size="12" fill="#334155">(2s query deadline)</text>
+<rect x="580" y="220" width="220" height="110" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="594" y="248" font-size="15" font-weight="bold" fill="#78350F">Patroni Promotes pg-b</text>
+<text x="594" y="270" font-size="12" fill="#334155">Cluster ready, but HAProxy</text>
+<text x="594" y="288" font-size="12" fill="#334155">still needs 1-2s health check</text>
+<rect x="850" y="220" width="220" height="110" rx="10" fill="#EDE9FE" stroke="#7C3AED" stroke-width="3"/>
+<text x="864" y="248" font-size="15" font-weight="bold" fill="#4C1D95">HAProxy &amp; Pool Recover</text>
+<text x="864" y="270" font-size="12" fill="#334155">Stale conns evicted</text>
+<text x="864" y="288" font-size="12" fill="#334155">Routes to :5433</text>
+<rect x="1120" y="220" width="200" height="110" rx="10" fill="#CCFBF1" stroke="#0D9488" stroke-width="3"/>
+<text x="1134" y="248" font-size="15" font-weight="bold" fill="#134E4A">First Verified Write</text>
+<text x="1134" y="270" font-size="12" fill="#334155">App RTO clock stops!</text>
+<text x="1134" y="288" font-size="12" fill="#334155">(~9.2s - 11.0s)</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

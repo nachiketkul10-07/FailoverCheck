@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 24: pgxpool Connection Lifecycle &amp; Stale Recovery</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">How pgxpool manages, health-checks, and replaces broken TCP connections</text>
+<line x1="310" y1="275.0" x2="390" y2="275.0" stroke="#059669" stroke-width="3"/>
+<polygon points="390,275.0 379.9,279.3 379.9,270.7" fill="#059669"/>
+<rect x="325.5" y="243.0" width="49.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#059669"/>
+<text x="350.0" y="257.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#059669">Warm</text>
+<line x1="640" y1="275.0" x2="720" y2="275.0" stroke="#DC2626" stroke-width="3"/>
+<polygon points="720,275.0 709.9,279.3 709.9,270.7" fill="#DC2626"/>
+<rect x="658.5" y="243.0" width="43.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#DC2626"/>
+<text x="680.0" y="257.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#DC2626">Fault</text>
+<line x1="970" y1="275.0" x2="1040" y2="275.0" stroke="#0D9488" stroke-width="3"/>
+<polygon points="1040,275.0 1029.9,279.3 1029.9,270.7" fill="#0D9488"/>
+<rect x="962.5" y="243.0" width="85.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#0D9488"/>
+<text x="1005.0" y="257.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#0D9488">Evict &amp; Dial</text>
+<rect x="70" y="220" width="240" height="110" rx="10" fill="#E0E7FF" stroke="#4F46E5" stroke-width="3"/>
+<text x="84" y="248" font-size="15" font-weight="bold" fill="#1E1B4B">1. Pool Init</text>
+<text x="84" y="270" font-size="12" fill="#334155">MaxConns=8, MinConns=1</text>
+<text x="84" y="288" font-size="12" fill="#334155">Dialer KeepAlive=5s</text>
+<rect x="390" y="220" width="250" height="110" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="404" y="248" font-size="15" font-weight="bold" fill="#064E3B">2. Acquire &amp; Reuse</text>
+<text x="404" y="270" font-size="12" fill="#334155">Borrow idle connection</text>
+<text x="404" y="288" font-size="12" fill="#334155">Avoids TCP/TLS handshake cost</text>
+<rect x="720" y="220" width="250" height="110" rx="10" fill="#FEE2E2" stroke="#DC2626" stroke-width="3"/>
+<text x="734" y="248" font-size="15" font-weight="bold" fill="#7F1D1D">3. Stale Conn Detected</text>
+<text x="734" y="270" font-size="12" fill="#334155">Primary dies or HAProxy closes</text>
+<text x="734" y="288" font-size="12" fill="#334155">HealthCheckPeriod=2s evicts</text>
+<rect x="1040" y="220" width="240" height="110" rx="10" fill="#CCFBF1" stroke="#0D9488" stroke-width="3"/>
+<text x="1054" y="248" font-size="15" font-weight="bold" fill="#134E4A">4. Dial New Primary</text>
+<text x="1054" y="270" font-size="12" fill="#334155">Pool dials :15432 -&gt; :6432</text>
+<text x="1054" y="288" font-size="12" fill="#334155">Connects to promoted leader</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

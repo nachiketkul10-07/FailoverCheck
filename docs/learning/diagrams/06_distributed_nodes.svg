@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 6: Distributed System Communication</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">Why nodes use heartbeats and timeouts—and why a slow node looks like a crashed node</text>
+<line x1="360" y1="260.0" x2="500" y2="260.0" stroke="#D97706" stroke-width="3"/>
+<polygon points="500,260.0 489.9,264.3 489.9,255.7" fill="#D97706"/>
+<rect x="346.0" y="228.0" width="168.0" height="21.0" rx="4" fill="#FFFFFF" stroke="#D97706"/>
+<text x="430.0" y="245.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#D97706">Heartbeat (loop_wait=2s)</text>
+<line x1="780" y1="260.0" x2="920" y2="260.0" stroke="#D97706" stroke-width="3"/>
+<polygon points="920,260.0 909.9,264.3 909.9,255.7" fill="#D97706"/>
+<rect x="805.5" y="228.0" width="89.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#D97706"/>
+<text x="850.0" y="242.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#D97706">Lease Watch</text>
+<line x1="640.0" y1="420" x2="640.0" y2="320" stroke="#DC2626" stroke-width="3"/>
+<polygon points="640.0,320 644.3,330.1 635.7,330.1" fill="#DC2626"/>
+<rect x="585.0" y="338.0" width="110.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#DC2626"/>
+<text x="640.0" y="352.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#DC2626">Missed Renewal</text>
+<rect x="80" y="200" width="280" height="120" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="94" y="228" font-size="15" font-weight="bold" fill="#064E3B">Node A (Primary)</text>
+<text x="94" y="250" font-size="12" fill="#334155">Sends heartbeat every 2s</text>
+<text x="94" y="268" font-size="12" fill="#334155">&#x27;I am alive and healthy&#x27;</text>
+<rect x="500" y="200" width="280" height="120" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="514" y="228" font-size="15" font-weight="bold" fill="#78350F">Coordination Store (etcd)</text>
+<text x="514" y="250" font-size="12" fill="#334155">Holds 10s lease timer</text>
+<text x="514" y="268" font-size="12" fill="#334155">If timer hits 0 -&gt; leader lost</text>
+<rect x="920" y="200" width="280" height="120" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="934" y="228" font-size="15" font-weight="bold" fill="#064E3B">Node B (Replica)</text>
+<text x="934" y="250" font-size="12" fill="#334155">Watches etcd lease</text>
+<text x="934" y="268" font-size="12" fill="#334155">Promotes if lease expires</text>
+<rect x="440" y="420" width="400" height="100" rx="10" fill="#FEE2E2" stroke="#DC2626" stroke-width="3"/>
+<text x="454" y="448" font-size="15" font-weight="bold" fill="#7F1D1D">CPU Throttling / Network Delay Risk</text>
+<text x="454" y="470" font-size="12" fill="#334155">Render Free = 0.15 CPU cores.</text>
+<text x="454" y="488" font-size="12" fill="#334155">If Node A freezes &gt;10s, etcd thinks it crashed!</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

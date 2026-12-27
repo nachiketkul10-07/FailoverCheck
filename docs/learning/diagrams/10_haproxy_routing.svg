@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 10: HAProxy Writer &amp; Reader Routing</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">HAProxy checks Patroni /primary (:6432) and /replica (:6433) every 1 second</text>
+<line x1="320" y1="215.0" x2="450" y2="315.0" stroke="#7C3AED" stroke-width="3"/>
+<polygon points="450,315.0 439.4,312.2 444.6,305.4" fill="#7C3AED"/>
+<rect x="363.0" y="233.0" width="44.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#7C3AED"/>
+<text x="385.0" y="247.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#7C3AED">:6432</text>
+<line x1="320" y1="425.0" x2="450" y2="315.0" stroke="#7C3AED" stroke-width="3"/>
+<polygon points="450,315.0 445.0,324.8 439.5,318.3" fill="#7C3AED"/>
+<rect x="363.0" y="338.0" width="44.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#7C3AED"/>
+<text x="385.0" y="352.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#7C3AED">:6433</text>
+<line x1="750" y1="315.0" x2="900" y2="205.0" stroke="#059669" stroke-width="3"/>
+<polygon points="900,205.0 894.4,214.4 889.3,207.5" fill="#059669"/>
+<rect x="773.5" y="228.0" width="103.0" height="21.0" rx="4" fill="#FFFFFF" stroke="#059669"/>
+<text x="825.0" y="245.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#059669">Active Primary</text>
+<line x1="750" y1="315.0" x2="900" y2="425.0" stroke="#7C3AED" stroke-width="3"/>
+<polygon points="900,425.0 889.3,422.5 894.4,415.6" fill="#7C3AED"/>
+<rect x="776.0" y="338.0" width="98.0" height="21.0" rx="4" fill="#FFFFFF" stroke="#7C3AED"/>
+<text x="825.0" y="355.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#7C3AED">Active Replica</text>
+<rect x="60" y="160" width="260" height="110" rx="10" fill="#E0E7FF" stroke="#4F46E5" stroke-width="3"/>
+<text x="74" y="188" font-size="15" font-weight="bold" fill="#1E1B4B">Writer Pool (via Toxiproxy)</text>
+<text x="74" y="210" font-size="12" fill="#334155">Connects to 127.0.0.1:6432</text>
+<text x="74" y="228" font-size="12" fill="#334155">Needs writable Primary</text>
+<rect x="60" y="370" width="260" height="110" rx="10" fill="#E0E7FF" stroke="#4F46E5" stroke-width="3"/>
+<text x="74" y="398" font-size="15" font-weight="bold" fill="#1E1B4B">Reader Pool</text>
+<text x="74" y="420" font-size="12" fill="#334155">Connects to 127.0.0.1:6433</text>
+<text x="74" y="438" font-size="12" fill="#334155">Needs read-only Replica</text>
+<rect x="450" y="240" width="300" height="150" rx="10" fill="#EDE9FE" stroke="#7C3AED" stroke-width="3"/>
+<text x="464" y="268" font-size="15" font-weight="bold" fill="#4C1D95">HAProxy (:6432 / :6433)</text>
+<text x="464" y="290" font-size="12" fill="#334155">Checks GET /primary on :8008 &amp; :8009</text>
+<text x="464" y="308" font-size="12" fill="#334155">Checks GET /replica on :8008 &amp; :8009</text>
+<text x="464" y="326" font-size="12" fill="#334155">on-marked-down shutdown-sessions</text>
+<rect x="900" y="150" width="300" height="110" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="914" y="178" font-size="15" font-weight="bold" fill="#064E3B">PostgreSQL A (:5432)</text>
+<text x="914" y="200" font-size="12" fill="#334155">Patroni :8008</text>
+<text x="914" y="218" font-size="12" fill="#334155">HTTP 200 on /primary when leader</text>
+<rect x="900" y="370" width="300" height="110" rx="10" fill="#D1FAE5" stroke="#059669" stroke-width="3"/>
+<text x="914" y="398" font-size="15" font-weight="bold" fill="#064E3B">PostgreSQL B (:5433)</text>
+<text x="914" y="420" font-size="12" fill="#334155">Patroni :8009</text>
+<text x="914" y="438" font-size="12" fill="#334155">HTTP 200 on /replica when standby</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>

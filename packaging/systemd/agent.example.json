@@ -1,0 +1,15 @@
+{
+  "cloud_api_url": "https://failovercheck-team-staging.pages.dev",
+  "state_path": "/var/lib/failovercheck/state.json",
+  "poll_interval_sec": 30,
+  "discovery_interval_sec": 300,
+  "target": {
+    "writer_dsn": "postgres://failovercheck_ro:CHANGE_ME@127.0.0.1:6432/postgres?sslmode=require",
+    "reader_dsn": "postgres://failovercheck_ro:CHANGE_ME@127.0.0.1:6433/postgres?sslmode=require",
+    "patroni_urls": ["http://127.0.0.1:8008", "http://127.0.0.1:8009"],
+    "etcd_urls": ["http://127.0.0.1:2379"],
+    "haproxy_stats_url": "http://127.0.0.1:7000/stats;csv",
+    "allow_privileged_failover": false,
+    "primary_service_unit": ""
+  }
+}

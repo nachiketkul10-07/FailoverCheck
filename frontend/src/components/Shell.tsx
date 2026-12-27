@@ -16,13 +16,17 @@ import {
   Moon,
   Network,
   Radio,
+  Server,
   Sun,
+  Users,
   X,
 } from 'lucide-react';
 import type { SystemStatus } from '../api/types';
 
 export const NAV_ITEMS = [
   { label: 'Overview', to: '/', icon: Home },
+  { label: 'Team & Access', to: '/team', icon: Users, badge: 'CLOUD' },
+  { label: 'Environments', to: '/environments', icon: Server },
   { label: 'Dashboard', to: '/dashboard', icon: LayoutDashboard },
   { label: 'Playground', to: '/playground', icon: FlaskConical, badge: 'LAB' },
   { label: 'Run history', to: '/history', icon: Activity },

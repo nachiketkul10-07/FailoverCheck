@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<rect x="0" y="0" width="1360" height="86" fill="#0F172A"/>
+<text x="32" y="42" font-size="24" font-weight="bold" fill="#F8FAFC">Figure 9: One-Member etcd vs Three-Member etcd Quorum</text>
+<text x="32" y="68" font-size="14" fill="#94A3B8">Why FailoverCheck uses 1-member etcd in 512MB prod and 3-member etcd in optional CI lab</text>
+<line x1="850" y1="185.0" x2="920" y2="185.0" stroke="#D97706" stroke-width="3"/>
+<polygon points="920,185.0 909.9,189.3 909.9,180.7" fill="#D97706"/>
+<rect x="866.5" y="153.0" width="37.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#D97706"/>
+<text x="885.0" y="167.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#D97706">Raft</text>
+<line x1="1020.0" y1="230" x2="885.0" y2="310" stroke="#D97706" stroke-width="3"/>
+<polygon points="885.0,310 891.5,301.1 895.9,308.5" fill="#D97706"/>
+<rect x="934.0" y="238.0" width="37.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#D97706"/>
+<text x="952.5" y="252.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#D97706">Raft</text>
+<line x1="885.0" y1="310" x2="750.0" y2="230" stroke="#D97706" stroke-width="3"/>
+<polygon points="750.0,230 760.9,231.5 756.5,238.9" fill="#D97706"/>
+<rect x="799.0" y="238.0" width="37.0" height="18.0" rx="4" fill="#FFFFFF" stroke="#D97706"/>
+<text x="817.5" y="252.0" text-anchor="middle" font-size="12" font-weight="bold" fill="#D97706">Raft</text>
+<rect x="80" y="180" width="420" height="140" rx="10" fill="#FEE2E2" stroke="#DC2626" stroke-width="3"/>
+<text x="94" y="208" font-size="15" font-weight="bold" fill="#7F1D1D">Production (512MB): 1-Member etcd</text>
+<text x="94" y="230" font-size="12" fill="#334155">Quorum = 1 of 1</text>
+<text x="94" y="248" font-size="12" fill="#334155">If this 1 member is isolated -&gt; DCS unavailable</text>
+<text x="94" y="266" font-size="12" fill="#334155">No Raft member fault tolerance</text>
+<rect x="650" y="140" width="200" height="90" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="664" y="168" font-size="15" font-weight="bold" fill="#78350F">etcd1 (Leader)</text>
+<text x="664" y="190" font-size="12" fill="#334155">Raft Quorum = 2 of 3</text>
+<rect x="920" y="140" width="200" height="90" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="934" y="168" font-size="15" font-weight="bold" fill="#78350F">etcd2 (Follower)</text>
+<text x="934" y="190" font-size="12" fill="#334155">Survives 1 loss</text>
+<rect x="785" y="310" width="200" height="90" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="3"/>
+<text x="799" y="338" font-size="15" font-weight="bold" fill="#78350F">etcd3 (Follower)</text>
+<text x="799" y="360" font-size="12" fill="#334155">docker-compose.etcd3.yml</text>
+<rect x="80" y="380" width="420" height="100" rx="10" fill="#F1F5F9" stroke="#64748B" stroke-width="3"/>
+<text x="94" y="408" font-size="15" font-weight="bold" fill="#0F172A">Honest Limitation</text>
+<text x="94" y="430" font-size="12" fill="#334155">Even 3 etcd members on 1 machine cannot survive</text>
+<text x="94" y="448" font-size="12" fill="#334155">physical host failure (process-level quorum only).</text>
+<rect x="24" y="682" width="16" height="16" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+<text x="46" y="694" font-size="12" fill="#334155">Frontend</text>
+<rect x="179" y="682" width="16" height="16" fill="#E0E7FF" stroke="#4F46E5" stroke-width="2"/>
+<text x="201" y="694" font-size="12" fill="#334155">Go Backend</text>
+<rect x="334" y="682" width="16" height="16" fill="#D1FAE5" stroke="#059669" stroke-width="2"/>
+<text x="356" y="694" font-size="12" fill="#334155">PostgreSQL</text>
+<rect x="489" y="682" width="16" height="16" fill="#FEF3C7" stroke="#D97706" stroke-width="2"/>
+<text x="511" y="694" font-size="12" fill="#334155">Patroni / etcd</text>
+<rect x="644" y="682" width="16" height="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+<text x="666" y="694" font-size="12" fill="#334155">HAProxy / Toxiproxy</text>
+<rect x="799" y="682" width="16" height="16" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+<text x="821" y="694" font-size="12" fill="#334155">Failure / Fault</text>
+<rect x="954" y="682" width="16" height="16" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
+<text x="976" y="694" font-size="12" fill="#334155">Reports / Verify</text>
+</svg>
