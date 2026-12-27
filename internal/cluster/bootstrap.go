@@ -299,7 +299,7 @@ func newResilientPool(ctx context.Context, dsn string, maxConns int32) (*pgxpool
 		KeepAlive: 5 * time.Second,
 	}
 	poolCfg.MaxConns = maxConns
-	poolCfg.MinConns = 1
+	poolCfg.MinConns = 0
 	poolCfg.MaxConnLifetime = 5 * time.Minute
 	poolCfg.MaxConnIdleTime = 2 * time.Minute
 	poolCfg.HealthCheckPeriod = 2 * time.Second
