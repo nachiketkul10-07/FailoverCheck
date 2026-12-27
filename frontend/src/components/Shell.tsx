@@ -192,8 +192,8 @@ export function Shell({ status, isError, isLoading, children }: ShellProps) {
           </div>
           <div className="topright">
             <Link to="/system" className="livepill" title="View system status">
-              <i className={isError ? 'dot-red' : 'dot-green'} />
-              {isError ? 'API OFFLINE' : 'API ONLINE'}
+              <i className={isError ? 'dot-red' : isLoading && !status ? 'dot-amber' : 'dot-green'} />
+              {isError ? 'API OFFLINE' : isLoading && !status ? 'API CONNECTING' : 'API ONLINE'}
             </Link>
             <span className="topsep" />
             <Link to="/topology" className="livepill" title="View cluster topology">

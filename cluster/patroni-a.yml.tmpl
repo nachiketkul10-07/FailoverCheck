@@ -7,13 +7,13 @@ restapi:
   connect_address: 127.0.0.1:8008
 
 etcd3:
-  hosts: 127.0.0.1:2379
+  hosts: 127.0.0.1:12379
 
 bootstrap:
   dcs:
     ttl: 10
     loop_wait: 2
-    retry_timeout: 5
+    retry_timeout: 3
     maximum_lag_on_failover: 1048576
     postgresql:
       use_pg_rewind: true

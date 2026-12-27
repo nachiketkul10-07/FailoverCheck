@@ -63,4 +63,17 @@ func TestReportGenerators(t *testing.T) {
 	if !strings.Contains(string(x), "<testsuite") || !strings.Contains(string(x), `failures="0"`) {
 		t.Fatalf("unexpected JUnit XML: %s", string(x))
 	}
+
+	// Verify checksum integrity & tampering detection
+	var fromJSON models.TestRun
+	if err := json.Unmarshal(j, &fromJSON); err != nil {
+		t.Fatalf("unmarshal json: %v", err)
+	}
+	if ok, _, _ := VerifyRunChecksum(&fromJSON); !ok {
+		t.Fatal("expected valid checksum on generated JSON report")
+	}
+	fromJSON.RecoveryDurationMs = 1 // tamper
+	if ok, _, _ := VerifyRunChecksum(&fromJSON); ok {
+		t.Fatal("expected checksum mismatch after tampering")
+	}
 }

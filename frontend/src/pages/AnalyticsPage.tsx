@@ -111,9 +111,9 @@ export function AnalyticsPage({ metrics }: { metrics?: MetricsSummary }) {
                     }}
                   />
                   <Legend />
-                  <Bar dataKey="p50" name="P50 (ms)" fill="#4fc79a" />
-                  <Bar dataKey="p95" name="P95 (ms)" fill="#e6b96b" />
-                  <Bar dataKey="p99" name="P99 (ms)" fill="#e7827d" />
+                  <Bar dataKey="p50" name="P50 (ms)" fill="#e85d2a" />
+                  <Bar dataKey="p95" name="P95 (ms)" fill="#eab308" />
+                  <Bar dataKey="p99" name="P99 (ms)" fill="#ef4444" />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -138,8 +138,8 @@ export function AnalyticsPage({ metrics }: { metrics?: MetricsSummary }) {
                     }}
                   />
                   <Legend />
-                  <Bar dataKey="confirmed" name="Confirmed writes" fill="#4fc79a" />
-                  <Bar dataKey="failed" name="Failed writes" fill="#e7827d" />
+                  <Bar dataKey="confirmed" name="Confirmed writes" fill="#22c55e" />
+                  <Bar dataKey="failed" name="Failed writes" fill="#ef4444" />
                 </BarChart>
               </ResponsiveContainer>
             </div>

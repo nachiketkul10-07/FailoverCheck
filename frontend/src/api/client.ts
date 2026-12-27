@@ -5,6 +5,8 @@ import type {
   ScenarioOptions,
   SystemStatus,
   TestRun,
+  TimingConfig,
+  TimingRecommendation,
 } from './types';
 
 export const API_BASE_URL = (
@@ -68,6 +70,9 @@ export const apiClient = {
     request<{ available: boolean; scenarios: Scenario[] }>('/api/v1/scenarios'),
   getMetrics: () => request<MetricsSummary>('/api/v1/metrics'),
   getTopology: () => request<ClusterTopology>('/api/v1/cluster/topology'),
+  getTiming: () => request<TimingConfig>('/api/v1/timing'),
+  recommendTiming: () =>
+    request<TimingRecommendation>('/api/v1/timing/recommend', { method: 'POST' }),
   listRuns: () => request<{ boot_id: string; runs: TestRun[] }>('/api/v1/runs'),
   getRun: (runId: string) => request<TestRun>(`/api/v1/runs/${encodeURIComponent(runId)}`),
   startRun: (scenario_id: string, options: ScenarioOptions) =>

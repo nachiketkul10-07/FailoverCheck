@@ -66,6 +66,8 @@ export function ReportsPage() {
           <h1>{run.scenario_title}</h1>
           <p className="mono">
             Run {run.id} · Boot {run.boot_id} · State: {run.state}
+            {run.schema_version ? ` · Schema v${run.schema_version}` : ''}
+            {run.checksum_sha256 ? ` · SHA-256: ${run.checksum_sha256.slice(0, 16)}…` : ''}
           </p>
         </div>
 

@@ -35,6 +35,20 @@ export interface CPUMetrics {
   quota_raw: string;
   cores_limit: number;
   usage_usec: number;
+  nr_throttled?: number;
+  throttled_usec?: number;
+}
+
+export interface PoolMetrics {
+  writer_total_conns: number;
+  writer_acquired_conns: number;
+  writer_idle_conns: number;
+  reader_total_conns: number;
+  reader_acquired_conns: number;
+  reader_idle_conns: number;
+  reader_healthy: boolean;
+  reader_port?: number;
+  reader_write_rejected: boolean;
 }
 
 export interface ComponentHealth {
@@ -72,6 +86,45 @@ export interface ClusterTopology {
   replication: ReplicationInfo;
 }
 
+export interface TimingConfig {
+  loop_wait: number;
+  retry_timeout: number;
+  ttl: number;
+  maximum_lag_on_failover: number;
+  watchdog_mode: string;
+  valid: boolean;
+  validation_errors?: string[];
+  safety_margin_sec: number;
+  approx_detection_sec: number;
+  source: string;
+  is_dynamic: boolean;
+}
+
+export interface TimingProfile {
+  name: string;
+  description: string;
+  loop_wait: number;
+  retry_timeout: number;
+  ttl: number;
+  safety_margin_sec: number;
+  approx_detection_sec: number;
+  recommended: boolean;
+}
+
+export interface TimingRecommendation {
+  sampled_at: string;
+  probe_samples: number;
+  dcs_p50_ms: number;
+  dcs_p95_ms: number;
+  dcs_p99_ms: number;
+  dcs_jitter_ms: number;
+  node_p50_ms: number;
+  cpu_throttled_usec: number;
+  recommended_name: string;
+  rationale: string;
+  profiles: TimingProfile[];
+}
+
 export interface SystemStatus {
   state: ClusterState;
   ready: boolean;
@@ -83,6 +136,8 @@ export interface SystemStatus {
   cooldown_remaining_sec: number;
   memory: MemoryMetrics;
   cpu: CPUMetrics;
+  pool?: PoolMetrics;
+  timing?: TimingConfig;
   topology: ClusterTopology;
   limitations: string[];
 }
@@ -121,23 +176,91 @@ export interface RunEvent {
   run_id: string;
   sequence: number;
   timestamp: string;
+  elapsed_ms?: number;
   phase: RunState;
   type: string;
+  component?: string;
+  node_id?: string;
   message: string;
   details?: Record<string, string>;
+}
+
+export interface OperationTrace {
+  operation_id: string;
+  client_id: string;
+  sequence: number;
+  phase: RunState;
+  payload_hash: string;
+  requested_value: string;
+  invoked_at: string;
+  completed_at: string;
+  original_outcome: string;
+  reconcile_query_at?: string;
+  reconciled_outcome: string;
+  duplicate_prevented: boolean;
+  payload_mismatch_rejected: boolean;
+  final_db_present: boolean;
+  served_port?: number;
+  latency_ms: number;
 }
 
 export interface TransactionSummary {
   attempted_writes: number;
   confirmed_writes: number;
+  definitely_failed?: number;
   failed_client_writes: number;
   uncertain_outcomes: number;
   uncertain_committed: number;
   uncertain_rolled_back: number;
   duplicate_blocked_count: number;
+  payload_mismatch_count?: number;
+  reconciliation_failed?: number;
+}
+
+export interface SafetyInvariantResult {
+  id: string;
+  name: string;
+  passed: boolean;
+  evidence: string;
+  sources: string[];
+}
+
+export interface ConsistencyCheckResult {
+  model: string;
+  checked_ops: number;
+  valid: boolean;
+  realtime_order_ok: boolean;
+  sequential_legal: boolean;
+  violations?: string[];
+}
+
+export interface RTOBreakdown {
+  failure_detected_ms: number;
+  election_ms: number;
+  promotion_ms: number;
+  haproxy_recovery_ms: number;
+  first_sql_read_ms: number;
+  first_sql_write_ms: number;
+  pool_recovery_ms: number;
+  rejoin_ms: number;
+  total_rto_ms: number;
+  availability_pct: number;
+  measurement_window: string;
+}
+
+export interface RPOAnalysis {
+  replication_mode: string;
+  acknowledged_writes_lost: number;
+  acknowledged_writes_recovered: number;
+  uncertain_reconciled_committed: number;
+  uncertain_reconciled_absent: number;
+  estimated_rpo_ms: number;
+  note: string;
 }
 
 export interface TestRun {
+  schema_version?: string;
+  checksum_sha256?: string;
   id: string;
   boot_id: string;
   scenario_id: string;
@@ -163,6 +286,13 @@ export interface TestRun {
   cleanup_status: string;
   error?: string;
   transactions: TransactionSummary;
+  rto?: RTOBreakdown;
+  rpo?: RPOAnalysis;
+  timing_snapshot?: TimingConfig;
+  pool_metrics?: PoolMetrics;
+  invariants?: SafetyInvariantResult[];
+  consistency?: ConsistencyCheckResult;
+  operation_traces?: OperationTrace[];
   events: RunEvent[];
   topology_before?: ClusterTopology;
   topology_after?: ClusterTopology;

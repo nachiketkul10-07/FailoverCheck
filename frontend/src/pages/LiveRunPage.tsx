@@ -65,6 +65,10 @@ export function LiveRunPage() {
     );
   }
 
+  const uncertainTraces = (run.operation_traces || []).filter(
+    (op) => op.original_outcome === 'uncertain' || op.duplicate_prevented || op.payload_mismatch_rejected
+  );
+
   return (
     <motion.div
       className="content"
@@ -129,20 +133,26 @@ export function LiveRunPage() {
         </div>
 
         <div className="stat">
-          <label>Recovery time</label>
+          <label>App RTO &amp; Availability</label>
           <strong>{run.recovery_duration_ms > 0 ? `${run.recovery_duration_ms} ms` : '—'}</strong>
           <small className={run.sql_verified ? 'green' : 'neutral'}>
-            <i /> {run.sql_verified ? `SQL verified on :${run.haproxy_routed_port}` : 'Awaiting verification'}
+            <i />{' '}
+            {run.rto
+              ? `Avail ${run.rto.availability_pct.toFixed(1)}% · :${run.haproxy_routed_port}`
+              : run.sql_verified
+              ? `SQL verified on :${run.haproxy_routed_port}`
+              : 'Awaiting verification'}
           </small>
         </div>
 
         <div className="stat">
-          <label>Workload writes</label>
+          <label>Workload &amp; RPO</label>
           <strong>
             {run.transactions.confirmed_writes} ok / {run.failed_requests} fail
           </strong>
           <small className="neutral">
-            <i /> Uncertain: {run.transactions.uncertain_outcomes} · Dup blocked:{' '}
+            <i /> Uncertain: {run.transactions.uncertain_outcomes} · Ack lost:{' '}
+            {run.rpo?.acknowledged_writes_lost ?? 0} · Dup blocked:{' '}
             {run.transactions.duplicate_blocked_count}
           </small>
         </div>
@@ -160,9 +170,91 @@ export function LiveRunPage() {
         </div>
       </div>
 
+      {run.invariants && run.invariants.length > 0 && (
+        <section className="panel">
+          <div className="panelhead">
+            <h2>Machine-checked safety invariants &amp; consistency</h2>
+            <span>
+              {run.consistency
+                ? `${run.consistency.model}: ${run.consistency.valid ? 'VALID' : 'VIOLATION'} (${run.consistency.checked_ops} ops)`
+                : ''}
+            </span>
+          </div>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Invariant</th>
+                  <th>Result</th>
+                  <th>Evidence</th>
+                </tr>
+              </thead>
+              <tbody>
+                {run.invariants.map((inv) => (
+                  <tr key={inv.id}>
+                    <td className="mono">{inv.id}</td>
+                    <td>{inv.name}</td>
+                    <td>
+                      <span className={`state-tag ${inv.passed ? 'completed' : 'failed'}`}>
+                        {inv.passed ? 'PASS' : 'FAIL'}
+                      </span>
+                    </td>
+                    <td>{inv.evidence}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {uncertainTraces.length > 0 && (
+        <section className="panel">
+          <div className="panelhead">
+            <h2>Transaction reconciliation timeline (uncertain &amp; duplicate checks)</h2>
+            <span>{uncertainTraces.length} OPERATIONS</span>
+          </div>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Operation ID</th>
+                  <th>Client</th>
+                  <th>Phase</th>
+                  <th>Original</th>
+                  <th>Reconciled</th>
+                  <th>DB Present</th>
+                  <th>Dup / Mismatch</th>
+                </tr>
+              </thead>
+              <tbody>
+                {uncertainTraces.slice(0, 25).map((op) => (
+                  <tr key={op.operation_id}>
+                    <td className="mono">{op.operation_id.slice(0, 8)}</td>
+                    <td className="mono">{op.client_id}</td>
+                    <td>
+                      <span className={`state-tag ${op.phase}`}>{op.phase}</span>
+                    </td>
+                    <td className="mono">{op.original_outcome}</td>
+                    <td className="mono">{op.reconciled_outcome}</td>
+                    <td>{op.final_db_present ? 'Yes' : 'No'}</td>
+                    <td className="mono">
+                      {op.duplicate_prevented ? 'dup-blocked ' : ''}
+                      {op.payload_mismatch_rejected ? 'hash-checked' : ''}
+                      {!op.duplicate_prevented && !op.payload_mismatch_rejected ? '—' : ''}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       <section className="panel">
         <div className="panelhead">
-          <h2>Backend event timeline</h2>
+          <h2>Structured event timeline</h2>
           <span>{run.events.length} EVENTS</span>
         </div>
         <div className="table-scroll">
@@ -171,7 +263,9 @@ export function LiveRunPage() {
               <tr>
                 <th>#</th>
                 <th>Local time</th>
+                <th>Elapsed</th>
                 <th>Phase</th>
+                <th>Component</th>
                 <th>Event</th>
                 <th>Message</th>
               </tr>
@@ -181,9 +275,11 @@ export function LiveRunPage() {
                 <tr key={`${ev.run_id}-${ev.sequence}`}>
                   <td className="mono">{ev.sequence}</td>
                   <td className="mono">{new Date(ev.timestamp).toLocaleTimeString()}</td>
+                  <td className="mono">{ev.elapsed_ms ?? 0} ms</td>
                   <td>
                     <span className={`state-tag ${ev.phase}`}>{ev.phase}</span>
                   </td>
+                  <td className="mono">{ev.component || '—'}</td>
                   <td className="mono">{ev.type}</td>
                   <td>{ev.message}</td>
                 </tr>

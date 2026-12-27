@@ -52,20 +52,20 @@ export function SystemStatusPage({
         </div>
 
         <div className="stat">
-          <label>CPU cgroup quota</label>
+          <label>CPU cgroup quota &amp; throttling</label>
           <strong>
             {status?.cpu.cores_limit ? `${status.cpu.cores_limit.toFixed(2)} cores` : status?.cpu.quota_raw || '—'}
           </strong>
           <small className="neutral">
-            <i /> Source: /sys/fs/cgroup/cpu.max
+            <i /> Throttled: {status?.cpu.nr_throttled ?? 0} periods ({((status?.cpu.throttled_usec ?? 0) / 1000).toFixed(1)} ms)
           </small>
         </div>
 
         <div className="stat">
-          <label>Active run / Cooldown</label>
+          <label>pgxpool &amp; Cooldown</label>
           <strong>{status?.active_run_id ? status.active_run_id.slice(0, 8) : 'Idle'}</strong>
           <small className="neutral">
-            <i /> Cooldown: {status?.cooldown_remaining_sec ?? 0}s
+            <i /> Writer conns: {status?.pool?.writer_total_conns ?? 0} · Reader conns: {status?.pool?.reader_total_conns ?? 0} · Cooldown: {status?.cooldown_remaining_sec ?? 0}s
           </small>
         </div>
       </div>
