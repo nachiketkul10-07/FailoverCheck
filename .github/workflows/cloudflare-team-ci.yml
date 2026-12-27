@@ -115,7 +115,7 @@ jobs:
           assert d["capabilities"]["postgres_connected"] is True
           assert d["capabilities"]["has_replica"] is True
           assert d["reader_read_only"] is True
-          print("Native Linux PostgreSQL discovery verified:", d["topology_type"], d["capabilities"]["pg_version"])
+          print("Native Linux PostgreSQL discovery verified:", d["pg_topology_type"], d["capabilities"]["pg_version"])
           '
           sudo -u postgres "$PG_BIN/pg_ctl" -D /tmp/fc-pg-b stop
           sudo -u postgres "$PG_BIN/pg_ctl" -D /tmp/fc-pg-a stop
