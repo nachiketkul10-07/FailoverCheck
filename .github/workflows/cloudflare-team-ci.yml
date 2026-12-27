@@ -131,7 +131,7 @@ jobs:
             if curl -sf http://127.0.0.1:8788/ | grep -q "FailoverCheck"; then break; fi
             sleep 1
           done
-          curl -sf http://127.0.0.1:8788/api/v1/health | grep -q '"ready"' || { echo "=== /api/v1/health ==="; curl -sS -i http://127.0.0.1:8788/api/v1/health; echo ""; echo "=== /tmp/pages.log ==="; cat /tmp/pages.log; echo "=== /tmp/wrangler.log ==="; cat /tmp/wrangler.log; exit 1; }
+          curl -sf --compressed http://127.0.0.1:8788/api/v1/health | grep -q '"ready"' || { echo "=== /api/v1/health ==="; curl -sS --compressed -i http://127.0.0.1:8788/api/v1/health; echo ""; echo "=== /tmp/pages.log ==="; cat /tmp/pages.log; echo "=== /tmp/wrangler.log ==="; cat /tmp/wrangler.log; exit 1; }
           cd ../cloudflare/worker
 
           # Seed user + session + team + environment + agent enrollment via local D1
@@ -148,7 +148,7 @@ jobs:
           "
 
           # Create agent enrollment via same-origin Pages Functions proxy (:8788)
-          ENROLL_JSON=$(curl -sf -X POST http://127.0.0.1:8788/api/v1/teams/t1/agents \
+          ENROLL_JSON=$(curl -sf --compressed -X POST http://127.0.0.1:8788/api/v1/teams/t1/agents \
             -H "Cookie: fc_session=ci-sess-tok" -H "X-CSRF-Token: ci-csrf" -H "Content-Type: application/json" \
             -d '{"environment_id":"e1","name":"ci-native-agent"}')
           ENROLL_CODE=$(echo "$ENROLL_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['enrollment_code'])")
@@ -191,19 +191,19 @@ jobs:
 
           # Submit and verify FC-06 (read-only) and FC-05 (isolated failovercheck_lab schema) via Pages proxy (:8788)
           for SCEN in fc-06-replication-health fc-05-tx-uncertainty; do
-            JOB_ID=$(curl -sf -X POST http://127.0.0.1:8788/api/v1/teams/t1/jobs \
+            JOB_ID=$(curl -sf --compressed -X POST http://127.0.0.1:8788/api/v1/teams/t1/jobs \
               -H "Cookie: fc_session=ci-sess-tok" -H "X-CSRF-Token: ci-csrf" -H "Content-Type: application/json" \
               -d "{\"environment_id\":\"e1\",\"scenario_id\":\"$SCEN\"}" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
             echo "Submitted $SCEN -> job $JOB_ID"
             for i in $(seq 1 30); do
-              STATUS=$(curl -sf -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8788/api/v1/teams/t1/jobs/$JOB_ID" | python3 -c "import sys,json; print(json.load(sys.stdin)['job']['status'])")
+              STATUS=$(curl -sf --compressed -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8788/api/v1/teams/t1/jobs/$JOB_ID" | python3 -c "import sys,json; print(json.load(sys.stdin)['job']['status'])")
               if [ "$STATUS" = "passed" ] || [ "$STATUS" = "failed" ]; then break; fi
               sleep 1
             done
             echo "Job $JOB_ID terminal status: $STATUS"
             test "$STATUS" = "passed"
-            REP_ID=$(curl -sf -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8788/api/v1/teams/t1/jobs/$JOB_ID" | python3 -c "import sys,json; print(json.load(sys.stdin)['report']['id'])")
-            curl -sf -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8788/api/v1/teams/t1/reports/$REP_ID?format=json" > "/tmp/rep-$JOB_ID.json"
+            REP_ID=$(curl -sf --compressed -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8788/api/v1/teams/t1/jobs/$JOB_ID" | python3 -c "import sys,json; print(json.load(sys.stdin)['report']['id'])")
+            curl -sf --compressed -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8788/api/v1/teams/t1/reports/$REP_ID?format=json" > "/tmp/rep-$JOB_ID.json"
             go run ./cmd/fc-verify "/tmp/rep-$JOB_ID.json"
           done
 
