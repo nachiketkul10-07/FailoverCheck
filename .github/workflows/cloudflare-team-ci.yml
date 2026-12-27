@@ -48,7 +48,7 @@ jobs:
       - name: Worker typecheck and Vitest suite
         working-directory: cloudflare/worker
         run: |
-          npm ci
+          npm install --no-audit --no-fund
           npm run typecheck
           npm test
 
@@ -89,13 +89,15 @@ jobs:
           wal_level = replica
           max_wal_senders = 4
           listen_addresses = '127.0.0.1'
+          unix_socket_directories = '/tmp'
           EOF"
           sudo -u postgres bash -c "echo 'host replication postgres 127.0.0.1/32 trust' >> /tmp/fc-pg-a/pg_hba.conf"
           sudo -u postgres "$PG_BIN/pg_ctl" -D /tmp/fc-pg-a -l /tmp/pg-a.log start
 
           sudo -u postgres "$PG_BIN/pg_basebackup" -h 127.0.0.1 -p 15432 -U postgres -D /tmp/fc-pg-b -Fp -Xs -R
+          sudo -u postgres chmod 0700 /tmp/fc-pg-b
           sudo -u postgres bash -c "echo 'port = 15433' >> /tmp/fc-pg-b/postgresql.conf"
-          sudo -u postgres "$PG_BIN/pg_ctl" -D /tmp/fc-pg-b -l /tmp/pg-b.log start
+          sudo -u postgres "$PG_BIN/pg_ctl" -D /tmp/fc-pg-b -l /tmp/pg-b.log start || { cat /tmp/pg-b.log; exit 1; }
 
           cat > /tmp/fc-agent-test.json <<'EOF'
           {
