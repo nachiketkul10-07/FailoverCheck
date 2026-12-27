@@ -14,7 +14,7 @@ export type JobStatus =
 
 export interface Env {
   DB: D1Database;
-  REPORTS_BUCKET: R2Bucket;
+  REPORTS_BUCKET?: R2Bucket;
   ENVIRONMENT: string;
   ALLOWED_ORIGINS: string;
   FREE_TIER_R2_MAX_BYTES: string;

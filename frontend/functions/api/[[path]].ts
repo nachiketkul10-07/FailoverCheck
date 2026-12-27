@@ -3,7 +3,7 @@ interface PagesEnv {
 }
 
 export const onRequest: PagesFunction<PagesEnv> = async (context) => {
-  const workerBase = (context.env.WORKER_API_URL || 'https://failovercheck-api-staging.workers.dev').replace(/\/+$/, '');
+  const workerBase = (context.env.WORKER_API_URL || 'https://failovercheck-api-staging.nachikulkarni333.workers.dev').replace(/\/+$/, '');
   const incomingUrl = new URL(context.request.url);
   const targetUrl = `${workerBase}${incomingUrl.pathname}${incomingUrl.search}`;
 

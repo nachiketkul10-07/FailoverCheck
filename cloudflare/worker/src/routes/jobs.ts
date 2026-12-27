@@ -76,19 +76,35 @@ export async function handleJobAndReportRoutes(req: Request, env: Env, url: URL)
         fmt === 'html' ? rep.r2_key_html : fmt === 'junit' ? rep.r2_key_junit : rep.r2_key_json;
       if (!key) throw new HttpError(404, 'format_unavailable', `Format ${fmt} not available for this report`);
 
-      const obj = await env.REPORTS_BUCKET.get(key);
-      if (!obj) throw new HttpError(404, 'artifact_missing', 'Report artifact not found in R2');
-
       const ct =
         fmt === 'html'
           ? 'text/html; charset=utf-8'
           : fmt === 'junit'
           ? 'application/xml; charset=utf-8'
           : 'application/json; charset=utf-8';
-      return new Response(obj.body, {
+
+      if (env.REPORTS_BUCKET) {
+        const obj = await env.REPORTS_BUCKET.get(key);
+        if (!obj) throw new HttpError(404, 'artifact_missing', 'Report artifact not found in R2');
+        return new Response(obj.body, {
+          status: 200,
+          headers: {
+            'Content-Type': ct,
+            'X-Content-Type-Options': 'nosniff',
+          },
+        });
+      }
+
+      const art = await env.DB.prepare(
+        'SELECT body_text, content_type FROM report_artifacts WHERE r2_key = ? AND team_id = ?'
+      )
+        .bind(key, teamId)
+        .first<{ body_text: string; content_type: string }>();
+      if (!art) throw new HttpError(404, 'artifact_missing', 'Report artifact not found');
+      return new Response(art.body_text, {
         status: 200,
         headers: {
-          'Content-Type': ct,
+          'Content-Type': art.content_type || ct,
           'X-Content-Type-Options': 'nosniff',
         },
       });
@@ -102,7 +118,13 @@ export async function handleJobAndReportRoutes(req: Request, env: Env, url: URL)
       if (!rep) throw new HttpError(404, 'report_not_found', 'Report not found');
 
       const keys = [rep.r2_key_json, rep.r2_key_html, rep.r2_key_junit].filter(Boolean);
-      if (keys.length) await env.REPORTS_BUCKET.delete(keys);
+      if (env.REPORTS_BUCKET && keys.length) {
+        await env.REPORTS_BUCKET.delete(keys);
+      } else {
+        await env.DB.prepare('DELETE FROM report_artifacts WHERE job_id = ? AND team_id = ?')
+          .bind(rep.job_id, teamId)
+          .run();
+      }
       await env.DB.prepare('DELETE FROM reports WHERE id = ? AND team_id = ?').bind(reportId, teamId).run();
       await recordUsage(env.DB, teamId, { r2Bytes: -Number(rep.size_bytes || 0), r2Ops: keys.length });
       await recordAudit(env.DB, teamId, sess.user.id, null, 'report.deleted', 'report', reportId, {});

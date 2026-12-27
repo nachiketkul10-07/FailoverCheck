@@ -286,8 +286,9 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
 
     const rawBody = await req.text();
     const byteSize = new TextEncoder().encode(rawBody).byteLength;
-    if (byteSize > 4 * 1024 * 1024) {
-      throw new HttpError(413, 'report_too_large', 'Report artifact exceeds 4 MB limit');
+    const maxArtifactBytes = env.REPORTS_BUCKET ? 4 * 1024 * 1024 : 512 * 1024;
+    if (byteSize > maxArtifactBytes) {
+      throw new HttpError(413, 'report_too_large', `Report artifact exceeds ${maxArtifactBytes} byte limit`);
     }
     await enforceR2StorageCap(env, byteSize);
 
@@ -299,10 +300,20 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
         ? 'text/html; charset=utf-8'
         : 'application/xml; charset=utf-8';
 
-    await env.REPORTS_BUCKET.put(r2Key, rawBody, {
-      httpMetadata: { contentType },
-      customMetadata: { team_id: agent.team_id, job_id: jobId },
-    });
+    if (env.REPORTS_BUCKET) {
+      await env.REPORTS_BUCKET.put(r2Key, rawBody, {
+        httpMetadata: { contentType },
+        customMetadata: { team_id: agent.team_id, job_id: jobId },
+      });
+    } else {
+      await env.DB.prepare(
+        `INSERT INTO report_artifacts (r2_key, team_id, job_id, format, content_type, body_text, size_bytes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (r2_key) DO UPDATE SET body_text = excluded.body_text, size_bytes = excluded.size_bytes`
+      )
+        .bind(r2Key, agent.team_id, jobId, format, contentType, rawBody, byteSize, now)
+        .run();
+    }
 
     await recordUsage(env.DB, agent.team_id, { workerRequests: 1, r2Bytes: byteSize, r2Ops: 1 });
     return jsonResponse({ r2_key: r2Key, size_bytes: byteSize });
