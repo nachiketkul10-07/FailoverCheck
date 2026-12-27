@@ -131,7 +131,7 @@ jobs:
             if curl -sf http://127.0.0.1:8788/ | grep -q "FailoverCheck"; then break; fi
             sleep 1
           done
-          curl -sf http://127.0.0.1:8788/api/v1/health | grep -q '"ready"' || { echo "=== /tmp/pages.log ==="; cat /tmp/pages.log; echo "=== /tmp/wrangler.log ==="; cat /tmp/wrangler.log; exit 1; }
+          curl -sf http://127.0.0.1:8788/api/v1/health | grep -q '"ready"' || { echo "=== /api/v1/health ==="; curl -sS -i http://127.0.0.1:8788/api/v1/health; echo ""; echo "=== /tmp/pages.log ==="; cat /tmp/pages.log; echo "=== /tmp/wrangler.log ==="; cat /tmp/wrangler.log; exit 1; }
           cd ../cloudflare/worker
 
           # Seed user + session + team + environment + agent enrollment via local D1

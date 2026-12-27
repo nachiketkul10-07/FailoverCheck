@@ -36,10 +36,5 @@ export const onRequest = async (context: PagesContext): Promise<Response> => {
     init.body = context.request.body;
   }
 
-  const upstream = await fetch(targetUrl, init);
-  return new Response(upstream.body, {
-    status: upstream.status,
-    statusText: upstream.statusText,
-    headers: new Headers(upstream.headers),
-  });
+  return await fetch(targetUrl, init);
 };
