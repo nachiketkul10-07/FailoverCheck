@@ -15,4 +15,7 @@
 ## 3. Agent & Privilege Boundaries
 - Enrollment uses a 24h single-use `fce_...` code stored as a SHA-256 hash; exchange yields a revocable `fca_...` Bearer token (also stored hashed).
 - Agents poll outbound over HTTPS and execute only allowlisted scenario IDs. Arbitrary SQL and arbitrary shell commands are rejected.
-- `RestrictedSystemdAdapter` is disabled by default (`allow_privileged_failover: false`) and validates unit names against `^[a-zA-Z0-9._@-]+$`, invoking only `sudo -n systemctl stop|start <unit>`.
+## 4. Rate Limiting & Free-Tier Quotas
+- Per-IP/per-actor `MemoryRateLimiter` provides best-effort per-isolate burst protection at the Cloudflare edge; it is not globally consistent across PoPs without paid Durable Objects.
+- Global free-tier abuse protection is enforced in D1 via `enforceD1DailyWriteCap` and `enforceR2StorageCap` before writes/uploads.
+

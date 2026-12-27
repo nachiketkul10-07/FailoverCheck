@@ -24,7 +24,7 @@ export async function handleAuthRoutes(req: Request, env: Env, url: URL): Promis
       .bind(state, safeRedirect, expiresAt)
       .run();
 
-    const callbackUrl = `${url.origin}/api/v1/auth/github/callback`;
+    const callbackUrl = env.GITHUB_CALLBACK_URL || `${url.origin}/api/v1/auth/github/callback`;
     const ghUrl = new URL('https://github.com/login/oauth/authorize');
     ghUrl.searchParams.set('client_id', env.GITHUB_CLIENT_ID);
     ghUrl.searchParams.set('redirect_uri', callbackUrl);
@@ -61,7 +61,7 @@ export async function handleAuthRoutes(req: Request, env: Env, url: URL): Promis
         client_id: env.GITHUB_CLIENT_ID,
         client_secret: env.GITHUB_CLIENT_SECRET,
         code,
-        redirect_uri: `${url.origin}/api/v1/auth/github/callback`,
+        redirect_uri: env.GITHUB_CALLBACK_URL || `${url.origin}/api/v1/auth/github/callback`,
       }),
     });
     const tokenJson = (await tokenRes.json()) as { access_token?: string; error?: string };

@@ -75,11 +75,11 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
     const tokenHash = await sha256Hex(rawAgentToken);
     const now = new Date().toISOString();
 
-    await env.DB.prepare(
+    const upd = await env.DB.prepare(
       `UPDATE agents
        SET token_hash = ?, enrollment_code_hash = NULL, enrollment_expires_at = NULL,
            status = 'online', hostname = ?, os_arch = ?, version = ?, last_seen_at = ?
-       WHERE id = ?`
+       WHERE id = ? AND enrollment_code_hash = ? AND token_hash IS NULL`
     )
       .bind(
         tokenHash,
@@ -87,9 +87,14 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
         sanitizeText(body.os_arch || ''),
         sanitizeText(body.version || ''),
         now,
-        agent.id
+        agent.id,
+        codeHash
       )
       .run();
+
+    if (!upd.meta.changes) {
+      throw new HttpError(409, 'enrollment_already_used', 'Enrollment code was already exchanged');
+    }
 
     await recordAudit(env.DB, agent.team_id, null, agent.id, 'agent.enrolled', 'agent', agent.id, {
       hostname: sanitizeText(body.hostname || ''),
@@ -230,9 +235,9 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
     };
     const leaseHash = await sha256Hex(body.lease_token || '');
     const job = await env.DB.prepare(
-      'SELECT id FROM jobs WHERE id = ? AND team_id = ? AND agent_id = ? AND lease_token_hash = ?'
+      'SELECT id FROM jobs WHERE id = ? AND team_id = ? AND agent_id = ? AND lease_token_hash = ? AND lease_expires_at > ?'
     )
-      .bind(jobId, agent.team_id, agent.id, leaseHash)
+      .bind(jobId, agent.team_id, agent.id, leaseHash, now)
       .first();
     if (!job) {
       throw new HttpError(403, 'invalid_job_lease', 'Invalid job or expired lease');
@@ -271,12 +276,12 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
     const leaseHeader = req.headers.get('X-Job-Lease') || '';
     const leaseHash = await sha256Hex(leaseHeader);
     const job = await env.DB.prepare(
-      'SELECT id, environment_id, scenario_id FROM jobs WHERE id = ? AND team_id = ? AND agent_id = ? AND lease_token_hash = ?'
+      'SELECT id, environment_id, scenario_id FROM jobs WHERE id = ? AND team_id = ? AND agent_id = ? AND lease_token_hash = ? AND lease_expires_at > ?'
     )
-      .bind(jobId, agent.team_id, agent.id, leaseHash)
+      .bind(jobId, agent.team_id, agent.id, leaseHash, now)
       .first<{ id: string; environment_id: string; scenario_id: string }>();
     if (!job) {
-      throw new HttpError(403, 'invalid_job_lease', 'Invalid job or lease for report upload');
+      throw new HttpError(403, 'invalid_job_lease', 'Invalid job or expired lease for report upload');
     }
 
     const rawBody = await req.text();
@@ -331,12 +336,12 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
     }
     const leaseHash = await sha256Hex(body.lease_token || '');
     const job = await env.DB.prepare(
-      'SELECT id, environment_id, scenario_id FROM jobs WHERE id = ? AND team_id = ? AND agent_id = ? AND lease_token_hash = ?'
+      'SELECT id, environment_id, scenario_id FROM jobs WHERE id = ? AND team_id = ? AND agent_id = ? AND lease_token_hash = ? AND lease_expires_at > ?'
     )
-      .bind(jobId, agent.team_id, agent.id, leaseHash)
+      .bind(jobId, agent.team_id, agent.id, leaseHash, now)
       .first<{ id: string; environment_id: string; scenario_id: string }>();
     if (!job) {
-      throw new HttpError(403, 'invalid_job_lease', 'Invalid job or lease');
+      throw new HttpError(403, 'invalid_job_lease', 'Invalid job or expired lease');
     }
 
     const stmts: D1PreparedStatement[] = [

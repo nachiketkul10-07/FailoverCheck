@@ -21,6 +21,7 @@ export interface Env {
   FREE_TIER_D1_DAILY_WRITES_CAP: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
+  GITHUB_CALLBACK_URL?: string;
   SESSION_SECRET?: string;
   BOOTSTRAP_OWNER_GITHUB_LOGIN?: string;
   FRONTEND_URL?: string;

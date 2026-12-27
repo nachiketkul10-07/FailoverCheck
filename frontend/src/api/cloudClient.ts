@@ -9,11 +9,9 @@ import type {
   TeamRole,
 } from './cloudTypes';
 
-export const CLOUD_API_URL = (
-  import.meta.env.VITE_CLOUD_API_URL ||
-  import.meta.env.VITE_API_BASE_URL ||
-  'https://failovercheck-api-staging.workers.dev'
-).replace(/\/+$/, '');
+// Default to same-origin ('') so browser requests route through the Cloudflare Pages
+// Functions proxy (/api/*) without third-party cookies between pages.dev and workers.dev.
+export const CLOUD_API_URL = (import.meta.env.VITE_CLOUD_API_URL || '').replace(/\/+$/, '');
 
 let csrfToken = '';
 

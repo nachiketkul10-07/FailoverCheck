@@ -67,6 +67,18 @@ function createMockEnv(): { env: Env; tables: Record<string, any[]>; r2: Map<str
         if (s.includes('FROM jobs WHERE team_id = ? AND idempotency_key = ?')) {
           return { results: tables.jobs.filter((j) => j.team_id === args[0] && j.idempotency_key === args[1]) };
         }
+        if (s.includes('FROM jobs WHERE id = ? AND team_id = ? AND agent_id = ? AND lease_token_hash = ? AND lease_expires_at > ?')) {
+          return {
+            results: tables.jobs.filter(
+              (j) =>
+                j.id === args[0] &&
+                j.team_id === args[1] &&
+                j.agent_id === args[2] &&
+                j.lease_token_hash === args[3] &&
+                j.lease_expires_at > (args[4] as string)
+            ),
+          };
+        }
         if (s.includes('FROM jobs WHERE id = ? AND team_id = ?')) {
           return { results: tables.jobs.filter((j) => j.id === args[0] && j.team_id === args[1]) };
         }
@@ -101,8 +113,9 @@ function createMockEnv(): { env: Env; tables: Record<string, any[]>; r2: Map<str
             token_hash: null, revoked_at: null, created_by: args[6], created_at: args[7],
           });
         } else if (s.startsWith('UPDATE agents SET token_hash = ?, enrollment_code_hash = NULL')) {
-          const a = tables.agents.find((x) => x.id === args[5]);
-          if (a) { a.token_hash = args[0]; a.enrollment_code_hash = null; a.status = 'online'; }
+          const a = tables.agents.find((x) => x.id === args[5] && x.enrollment_code_hash === args[6] && x.token_hash === null);
+          if (a) { a.token_hash = args[0]; a.enrollment_code_hash = null; a.status = 'online'; return { meta: { changes: 1 } }; }
+          return { meta: { changes: 0 } };
         } else if (s.startsWith("UPDATE agents SET status = 'revoked'")) {
           const a = tables.agents.find((x) => x.id === args[1] && x.team_id === args[2]);
           if (a) { a.status = 'revoked'; a.revoked_at = args[0]; a.token_hash = null; return { meta: { changes: 1 } }; }
@@ -304,5 +317,74 @@ describe('Multi-tenant RBAC, CSRF, Agent Enrollment & Two-Person Approval', () =
       env
     );
     expect(revokedClaim.status).toBe(401);
+  });
+
+  it('rejects double enrollment and expired job leases on events and report upload', async () => {
+    const { env, tables } = createMockEnv();
+    const future = new Date(Date.now() + 3600_000).toISOString();
+    const past = new Date(Date.now() - 60_000).toISOString();
+
+    tables.users.push({ id: 'u-1', github_id: '10', github_login: 'op', display_name: 'Op', avatar_url: '', email: '', created_at: future });
+    tables.sessions.push({ id: 's-1', user_id: 'u-1', token_hash: await sha256Hex('tok-1'), csrf_token: 'csrf-1', expires_at: future });
+    tables.teams.push({ id: 't-1', name: 'T1', slug: 't1', created_by: 'u-1', created_at: future });
+    tables.memberships.push({ team_id: 't-1', user_id: 'u-1', role: 'owner', created_at: future });
+    tables.environments.push({
+      id: 'e-1', team_id: 't-1', name: 'stg', env_class: 'staging',
+      is_destructive_enabled: 0, require_two_person_approval: 0, capabilities_json: '{}',
+      created_by: 'u-1', created_at: future,
+    });
+    tables.agents.push({
+      id: 'a-1', team_id: 't-1', environment_id: 'e-1', name: 'ag',
+      enrollment_code_hash: await sha256Hex('fce_once'), enrollment_expires_at: future,
+      status: 'pending', token_hash: null, revoked_at: null, created_by: 'u-1', created_at: future,
+    });
+
+    const first = await handleRequest(
+      new Request('https://api.test/api/agent/enroll', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enrollment_code: 'fce_once', hostname: 'h1', version: '1.0.0' }),
+      }),
+      env
+    );
+    expect(first.status).toBe(200);
+    const { agent_token } = (await first.json()) as any;
+
+    const second = await handleRequest(
+      new Request('https://api.test/api/agent/enroll', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enrollment_code: 'fce_once', hostname: 'h2', version: '1.0.0' }),
+      }),
+      env
+    );
+    expect(second.status).toBe(401);
+
+    tables.jobs.push({
+      id: 'j-expired', team_id: 't-1', environment_id: 'e-1', agent_id: 'a-1',
+      scenario_id: 'fc-06-replication-health', status: 'leased',
+      lease_token_hash: await sha256Hex('lease-old'), lease_expires_at: past,
+      idempotency_key: 'k1', options_json: '{}', requested_by: 'u-1', created_at: past,
+    });
+
+    const evRes = await handleRequest(
+      new Request('https://api.test/api/agent/jobs/j-expired/events', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${agent_token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lease_token: 'lease-old', events: [] }),
+      }),
+      env
+    );
+    expect(evRes.status).toBe(403);
+
+    const upRes = await handleRequest(
+      new Request('https://api.test/api/agent/jobs/j-expired/report/json', {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${agent_token}`, 'X-Job-Lease': 'lease-old' },
+        body: '{}',
+      }),
+      env
+    );
+    expect(upRes.status).toBe(403);
   });
 });

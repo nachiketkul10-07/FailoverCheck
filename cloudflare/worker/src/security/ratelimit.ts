@@ -3,6 +3,10 @@ export interface RateBucket {
   resetAt: number;
 }
 
+// Note: MemoryRateLimiter operates per Worker isolate (best-effort edge burst
+// protection). It is NOT globally consistent across Cloudflare PoPs on the Free
+// tier without paid Durable Objects. Global abuse protection is enforced via
+// D1 daily write caps and R2 storage caps in security/quotas.ts.
 export class MemoryRateLimiter {
   private buckets = new Map<string, RateBucket>();
   private readonly maxPerWindow: number;

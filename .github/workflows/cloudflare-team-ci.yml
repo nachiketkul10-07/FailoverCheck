@@ -68,20 +68,22 @@ jobs:
 
   native-linux-pg-integration:
     runs-on: ubuntu-24.04
-    needs: [go-backend-and-agent]
+    needs: [go-backend-and-agent, cloudflare-worker]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Install native PostgreSQL (no Docker)
         run: |
           sudo apt-get update
           sudo apt-get install -y postgresql postgresql-client
-      - name: Start native primary + streaming replica and run fc-agent discover & FC-06/FC-05
+      - name: Start native PG primary+replica + local Wrangler Worker and run full cloud-to-agent E2E (FC-06 & FC-05)
         run: |
           PG_BIN="$(dirname "$(find /usr/lib/postgresql -name initdb | head -n1)")"
-          echo "Using PG_BIN=$PG_BIN"
           sudo -u postgres mkdir -p /tmp/fc-pg-a /tmp/fc-pg-b
           sudo -u postgres "$PG_BIN/initdb" -D /tmp/fc-pg-a -U postgres --auth=trust
           sudo -u postgres bash -c "cat >> /tmp/fc-pg-a/postgresql.conf <<'EOF'
@@ -99,24 +101,89 @@ jobs:
           sudo -u postgres bash -c "echo 'port = 15433' >> /tmp/fc-pg-b/postgresql.conf"
           sudo -u postgres "$PG_BIN/pg_ctl" -D /tmp/fc-pg-b -l /tmp/pg-b.log start || { cat /tmp/pg-b.log; exit 1; }
 
+          # Start local Cloudflare Worker + D1 + R2
+          cd cloudflare/worker
+          npm install --no-audit --no-fund
+          npx wrangler d1 migrations apply failovercheck-staging --env staging --local
+          npx wrangler dev --env staging --local --port 8787 > /tmp/wrangler.log 2>&1 &
+          WRANGLER_PID=$!
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8787/health/live | grep -q '"alive"'; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8787/api/v1/health | grep -q '"ready"'
+
+          # Seed user + session + team + environment + agent enrollment via local D1
+          TOK_HASH=$(python3 -c "import hashlib; print(hashlib.sha256(b'ci-sess-tok').hexdigest())")
+          EVE_HASH=$(python3 -c "import hashlib; print(hashlib.sha256(b'ci-eve-tok').hexdigest())")
+          EXP="2099-01-01T00:00:00Z"
+          NOW="2026-12-27T00:00:00Z"
+          npx wrangler d1 execute failovercheck-staging --env staging --local --command "
+            INSERT INTO users (id, github_id, github_login, display_name, created_at) VALUES ('u1','1','ci-op','CI Op','$NOW'), ('u2','2','ci-eve','Eve','$NOW');
+            INSERT INTO sessions (id, user_id, token_hash, csrf_token, expires_at, created_at) VALUES ('s1','u1','$TOK_HASH','ci-csrf','$EXP','$NOW'), ('s2','u2','$EVE_HASH','eve-csrf','$EXP','$NOW');
+            INSERT INTO teams (id, name, slug, created_by, created_at) VALUES ('t1','CI Team','ci-team','u1','$NOW');
+            INSERT INTO memberships (team_id, user_id, role, created_at) VALUES ('t1','u1','owner','$NOW');
+            INSERT INTO environments (id, team_id, name, env_class, is_destructive_enabled, require_two_person_approval, created_by, created_at) VALUES ('e1','t1','native-pg','staging',0,0,'u1','$NOW');
+          "
+
+          # Create agent enrollment via API
+          ENROLL_JSON=$(curl -sf -X POST http://127.0.0.1:8787/api/v1/teams/t1/agents \
+            -H "Cookie: fc_session=ci-sess-tok" -H "X-CSRF-Token: ci-csrf" -H "Content-Type: application/json" \
+            -d '{"environment_id":"e1","name":"ci-native-agent"}')
+          ENROLL_CODE=$(echo "$ENROLL_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['enrollment_code'])")
+
+          cd ../..
           cat > /tmp/fc-agent-test.json <<'EOF'
           {
-            "cloud_api_url": "https://example.invalid",
+            "cloud_api_url": "http://127.0.0.1:8787",
+            "state_path": "/tmp/fc-agent-state.json",
+            "poll_interval_sec": 1,
             "target": {
               "writer_dsn": "postgres://postgres@127.0.0.1:15432/postgres?sslmode=disable",
               "reader_dsn": "postgres://postgres@127.0.0.1:15433/postgres?sslmode=disable"
             }
           }
           EOF
-          go run ./cmd/fc-agent discover --config /tmp/fc-agent-test.json | tee /tmp/discover.json
+
+          go build -o /tmp/fc-agent ./cmd/fc-agent
+          /tmp/fc-agent enroll --config /tmp/fc-agent-test.json --cloud http://127.0.0.1:8787 --code "$ENROLL_CODE"
+          /tmp/fc-agent discover --config /tmp/fc-agent-test.json | tee /tmp/discover.json
           python3 -c '
           import json
           d = json.load(open("/tmp/discover.json"))
           assert d["capabilities"]["postgres_connected"] is True
           assert d["capabilities"]["has_replica"] is True
           assert d["reader_read_only"] is True
-          print("Native Linux PostgreSQL discovery verified:", d["pg_topology_type"], d["capabilities"]["pg_version"])
+          print("Discovery verified:", d["pg_topology_type"], d["capabilities"]["pg_version"])
           '
+
+          /tmp/fc-agent run --config /tmp/fc-agent-test.json > /tmp/fc-agent.log 2>&1 &
+          AGENT_PID=$!
+          sleep 3
+
+          # Verify cross-team isolation (u2/Eve must get 403)
+          EVE_CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "Cookie: fc_session=ci-eve-tok" http://127.0.0.1:8787/api/v1/teams/t1/jobs)
+          test "$EVE_CODE" = "403"
+
+          # Submit and verify FC-06 (read-only) and FC-05 (isolated workload) end-to-end
+          for SCEN in fc-06-replication-health fc-05-tx-uncertainty; do
+            JOB_ID=$(curl -sf -X POST http://127.0.0.1:8787/api/v1/teams/t1/jobs \
+              -H "Cookie: fc_session=ci-sess-tok" -H "X-CSRF-Token: ci-csrf" -H "Content-Type: application/json" \
+              -d "{\"environment_id\":\"e1\",\"scenario_id\":\"$SCEN\"}" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+            echo "Submitted $SCEN -> job $JOB_ID"
+            for i in $(seq 1 30); do
+              STATUS=$(curl -sf -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8787/api/v1/teams/t1/jobs/$JOB_ID" | python3 -c "import sys,json; print(json.load(sys.stdin)['job']['status'])")
+              if [ "$STATUS" = "passed" ] || [ "$STATUS" = "failed" ]; then break; fi
+              sleep 1
+            done
+            echo "Job $JOB_ID terminal status: $STATUS"
+            test "$STATUS" = "passed"
+            REP_ID=$(curl -sf -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8787/api/v1/teams/t1/jobs/$JOB_ID" | python3 -c "import sys,json; print(json.load(sys.stdin)['report']['id'])")
+            curl -sf -H "Cookie: fc_session=ci-sess-tok" "http://127.0.0.1:8787/api/v1/teams/t1/reports/$REP_ID?format=json" > "/tmp/rep-$JOB_ID.json"
+            go run ./cmd/fc-verify "/tmp/rep-$JOB_ID.json"
+          done
+
+          kill $AGENT_PID $WRANGLER_PID || true
           sudo -u postgres "$PG_BIN/pg_ctl" -D /tmp/fc-pg-b stop
           sudo -u postgres "$PG_BIN/pg_ctl" -D /tmp/fc-pg-a stop
 
