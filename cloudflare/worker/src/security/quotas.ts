@@ -60,6 +60,42 @@ export async function enforceD1ArtifactStorageCap(env: Env, incomingBytes: numbe
   }
 }
 
+export function estimateD1Writes(results: D1Result | D1Result[], fallback: number): number {
+  const list = Array.isArray(results) ? results : [results];
+  let observed = 0;
+  for (const r of list) {
+    const rw = (r?.meta as { rows_written?: number } | undefined)?.rows_written;
+    if (typeof rw === 'number' && Number.isFinite(rw) && rw > 0) {
+      observed += rw;
+    }
+  }
+  return Math.max(fallback, observed);
+}
+
+export async function deleteJobArtifactsAndMeasure(
+  db: D1Database,
+  teamId: string,
+  jobId: string
+): Promise<{ removedBytes: number; deleted: boolean }> {
+  const row = await db
+    .prepare('SELECT COALESCE(SUM(size_bytes), 0) AS removed_bytes, COUNT(*) AS cnt FROM report_artifacts WHERE job_id = ? AND team_id = ?')
+    .bind(jobId, teamId)
+    .first<{ removed_bytes: number; cnt: number }>();
+  const removedBytes = Number(row?.removed_bytes ?? 0);
+  const cnt = Number(row?.cnt ?? 0);
+  if (cnt === 0) {
+    return { removedBytes: 0, deleted: false };
+  }
+  const del = await db
+    .prepare('DELETE FROM report_artifacts WHERE job_id = ? AND team_id = ?')
+    .bind(jobId, teamId)
+    .run();
+  if (!del.meta.changes) {
+    return { removedBytes: 0, deleted: false };
+  }
+  return { removedBytes, deleted: true };
+}
+
 export async function enforceD1DailyWriteCap(env: Env): Promise<void> {
   const { d1DailyWritesCap } = getFreeTierCaps(env);
   const day = new Date().toISOString().slice(0, 10);

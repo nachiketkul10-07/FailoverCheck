@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"failovercheck/internal/agentclient"
 	"failovercheck/internal/target"
+	"failovercheck/internal/workload"
 )
 
 func TestPersistentStateAcrossRestart(t *testing.T) {
@@ -85,9 +87,26 @@ func TestValidateLabSchemaRejectsSQLInjection(t *testing.T) {
 	if s, err := target.ValidateLabSchema("fc_custom_lab"); err != nil || s != "fc_custom_lab" {
 		t.Fatalf("expected valid custom schema, got %q err=%v", s, err)
 	}
-	for _, bad := range []string{"public; DROP TABLE users", "123bad", "Failover", "a-b"} {
+	for _, bad := range []string{"public", "public; DROP TABLE users", "123bad", "Failover", "a-b"} {
 		if _, err := target.ValidateLabSchema(bad); err == nil {
 			t.Fatalf("expected invalid schema %q to be rejected", bad)
+		}
+	}
+}
+
+func TestExportedWorkloadHelpersRejectUnsafeIdentifiers(t *testing.T) {
+	for _, bad := range []string{"public", "public; DROP TABLE users", "123bad", "a-b", "fc.lab"} {
+		if _, err := workload.NewRunnerInSchema(nil, "run-1", bad); err == nil {
+			t.Fatalf("expected NewRunnerInSchema to reject %q", bad)
+		}
+	}
+	if r, err := workload.NewRunnerInSchema(nil, "run-1", "failovercheck_lab"); err != nil || r == nil {
+		t.Fatalf("expected NewRunnerInSchema to accept failovercheck_lab, got err=%v", err)
+	}
+
+	for _, badRef := range []string{"public.fc_workload_ops", "fc_workload_ops; DROP TABLE users", "a.b.c", "123bad"} {
+		if err := workload.ExecIdempotentWriteInTable(context.Background(), nil, badRef, "op-1", "run-1", "c-1", 1, "p", "baseline"); err == nil {
+			t.Fatalf("expected ExecIdempotentWriteInTable to reject %q", badRef)
 		}
 	}
 }

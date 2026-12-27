@@ -117,15 +117,33 @@ export async function handleTeamRoutes(req: Request, env: Env, url: URL): Promis
       throw new HttpError(409, 'invitation_already_used', 'Invitation has already been accepted or expired');
     }
 
-    await env.DB.prepare(
-      `INSERT INTO memberships (team_id, user_id, role, created_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT (team_id, user_id) DO NOTHING`
-    )
-      .bind(inv.team_id, sess.user.id, inv.role, now)
-      .run();
-    await recordAudit(env.DB, inv.team_id, sess.user.id, null, 'invitation.accepted', 'invitation', inv.id, {
-      role: inv.role,
-    });
+    try {
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO memberships (team_id, user_id, role, created_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT (team_id, user_id) DO NOTHING`
+        ).bind(inv.team_id, sess.user.id, inv.role, now),
+        env.DB.prepare(
+          'INSERT INTO audit_logs (team_id, actor_user_id, actor_agent_id, action, target_type, target_id, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        ).bind(
+          inv.team_id,
+          sess.user.id,
+          null,
+          'invitation.accepted',
+          'invitation',
+          inv.id,
+          JSON.stringify({ role: inv.role }),
+          now
+        ),
+      ]);
+    } catch (err) {
+      await env.DB.prepare(
+        'UPDATE invitations SET accepted_by = NULL, accepted_at = NULL WHERE id = ? AND accepted_by = ? AND accepted_at = ?'
+      )
+        .bind(inv.id, sess.user.id, now)
+        .run();
+      throw err;
+    }
     await recordUsage(env.DB, inv.team_id, { workerRequests: 1, d1Writes: 3 });
     return jsonResponse({ team_id: inv.team_id, role: inv.role, status: 'accepted' });
   }
@@ -163,6 +181,7 @@ export async function handleTeamRoutes(req: Request, env: Env, url: URL): Promis
   const memberMatch = sub.match(/^members\/([^/]+)$/);
   if (memberMatch && req.method === 'PATCH') {
     await requireTeamRole(env.DB, sess.user.id, teamId, 'admin');
+    await enforceD1DailyWriteCap(env);
     const targetUserId = memberMatch[1];
     const body = (await req.json()) as { role?: TeamRole };
     if (!body.role || !['admin', 'operator', 'viewer'].includes(body.role)) {
@@ -181,6 +200,7 @@ export async function handleTeamRoutes(req: Request, env: Env, url: URL): Promis
     await recordAudit(env.DB, teamId, sess.user.id, null, 'member.role_updated', 'user', targetUserId, {
       role: body.role,
     });
+    await recordUsage(env.DB, teamId, { workerRequests: 1, d1Writes: 2 });
     return jsonResponse({ user_id: targetUserId, role: body.role });
   }
 
@@ -196,6 +216,7 @@ export async function handleTeamRoutes(req: Request, env: Env, url: URL): Promis
 
   if (req.method === 'POST' && sub === 'invitations') {
     await requireTeamRole(env.DB, sess.user.id, teamId, 'admin');
+    await enforceD1DailyWriteCap(env);
     const body = (await req.json()) as { role?: 'admin' | 'operator' | 'viewer'; expires_hours?: number; email?: string };
     const role = body.role || 'operator';
     if (!['admin', 'operator', 'viewer'].includes(role)) {
@@ -215,6 +236,7 @@ export async function handleTeamRoutes(req: Request, env: Env, url: URL): Promis
       .run();
 
     await recordAudit(env.DB, teamId, sess.user.id, null, 'invitation.created', 'invitation', invId, { role });
+    await recordUsage(env.DB, teamId, { workerRequests: 1, d1Writes: 2 });
     return jsonResponse({ id: invId, token: rawToken, role, expires_at: expiresAt }, 201);
   }
 

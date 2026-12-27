@@ -71,6 +71,11 @@ function createMockEnv(overrides: Partial<Env> = {}): { env: Env; tables: Record
         if (s.includes('FROM invitations WHERE token_hash = ?')) {
           return { results: tables.invitations.filter((i) => i.token_hash === args[0]) };
         }
+        if (s.includes('SELECT COALESCE(SUM(size_bytes), 0) AS removed_bytes')) {
+          const list = tables.report_artifacts.filter((a) => a.job_id === args[0] && a.team_id === args[1]);
+          const sum = list.reduce((acc, a) => acc + Number(a.size_bytes || 0), 0);
+          return { results: [{ removed_bytes: sum, cnt: list.length }] };
+        }
         if (s.includes('SELECT COALESCE(SUM(size_bytes), 0) AS total_bytes FROM report_artifacts')) {
           const sum = tables.report_artifacts.reduce((acc, a) => acc + Number(a.size_bytes || 0), 0);
           return { results: [{ total_bytes: sum }] };
@@ -202,6 +207,10 @@ function createMockEnv(overrides: Partial<Env> = {}): { env: Env; tables: Record
             return { meta: { changes: 1 } };
           }
           return { meta: { changes: 0 } };
+        } else if (s.startsWith('UPDATE invitations SET accepted_by = NULL, accepted_at = NULL')) {
+          const inv = tables.invitations.find((i) => i.id === args[0] && i.accepted_by === args[1] && i.accepted_at === args[2]);
+          if (inv) { inv.accepted_by = null; inv.accepted_at = null; return { meta: { changes: 1 } }; }
+          return { meta: { changes: 0 } };
         } else if (s.startsWith('UPDATE invitations SET accepted_by = ?, accepted_at = ?')) {
           const now = args[3] as string;
           const inv = tables.invitations.find(
@@ -234,10 +243,27 @@ function createMockEnv(overrides: Partial<Env> = {}): { env: Env; tables: Record
           const idx = tables.report_artifacts.findIndex((a) => a.r2_key === args[0]);
           const row = { r2_key: args[0], team_id: args[1], job_id: args[2], format: args[3], content_type: args[4], body_text: args[5], size_bytes: args[6], created_at: args[7] };
           if (idx >= 0) tables.report_artifacts[idx] = row; else tables.report_artifacts.push(row);
+        } else if (s.startsWith('UPDATE report_artifacts SET body_text = ?, content_type = ?, size_bytes = ?')) {
+          const art = tables.report_artifacts.find(
+            (a) => a.r2_key === args[3] && a.team_id === args[4] && a.body_text === args[5] && a.size_bytes === args[6]
+          );
+          if (art) {
+            art.body_text = args[0]; art.content_type = args[1]; art.size_bytes = args[2];
+            return { meta: { changes: 1 } };
+          }
+          return { meta: { changes: 0 } };
+        } else if (s.startsWith('DELETE FROM report_artifacts WHERE r2_key = ? AND team_id = ? AND body_text = ? AND size_bytes = ?')) {
+          const before = tables.report_artifacts.length;
+          tables.report_artifacts = tables.report_artifacts.filter(
+            (a) => !(a.r2_key === args[0] && a.team_id === args[1] && a.body_text === args[2] && a.size_bytes === args[3])
+          );
+          return { meta: { changes: before - tables.report_artifacts.length } };
         } else if (s.startsWith('DELETE FROM report_artifacts WHERE r2_key = ?')) {
           tables.report_artifacts = tables.report_artifacts.filter((a) => a.r2_key !== args[0]);
         } else if (s.startsWith('DELETE FROM report_artifacts WHERE job_id = ? AND team_id = ?')) {
+          const before = tables.report_artifacts.length;
           tables.report_artifacts = tables.report_artifacts.filter((a) => !(a.job_id === args[0] && a.team_id === args[1]));
+          return { meta: { changes: before - tables.report_artifacts.length } };
         } else if (s.startsWith('INSERT INTO reports')) {
           tables.reports.push({
             id: args[0], job_id: args[1], team_id: args[2], environment_id: args[3], scenario_id: args[4],
@@ -546,5 +572,200 @@ describe('Job Lifecycle, Lease Races & D1 Artifact Quotas', () => {
     }), env);
     expect(replaceRes.status).toBe(200);
     expect(tables.usage_counters[0].d1_artifact_bytes_stored).toBe(80);
+
+    // Replacement exceeding 100-byte cap -> 507, AND original 80-byte artifact remains intact
+    const overCap = await handleRequest(new Request('https://api.test/api/agent/jobs/j-rep/report/json', {
+      method: 'PUT', headers: { Authorization: 'Bearer fca_1', 'X-Job-Lease': 'l1' }, body: 'c'.repeat(101),
+    }), env);
+    expect(overCap.status).toBe(507);
+    expect(tables.report_artifacts).toHaveLength(1);
+    expect(tables.report_artifacts[0].body_text).toBe('b'.repeat(80));
+    expect(tables.usage_counters[0].d1_artifact_bytes_stored).toBe(80);
+  });
+
+  it('preserves old artifact on lease expiry during replacement, cleans up cancelled job bytes, and accounts all D1 writes', async () => {
+    const { env, tables } = createMockEnv({ FREE_TIER_D1_ARTIFACTS_MAX_BYTES: '200' });
+    const future = new Date(Date.now() + 3600_000).toISOString();
+    const past = new Date(Date.now() - 60_000).toISOString();
+
+    tables.users.push(
+      { id: 'u-1', github_id: '1', github_login: 'op', display_name: 'Op', avatar_url: '', email: '', created_at: future },
+      { id: 'u-2', github_id: '2', github_login: 'm2', display_name: 'M2', avatar_url: '', email: '', created_at: future }
+    );
+    tables.sessions.push({ id: 's-1', user_id: 'u-1', token_hash: await sha256Hex('tok-1'), csrf_token: 'csrf-1', expires_at: future });
+    tables.teams.push({ id: 't-1', name: 'T1', slug: 't1', created_by: 'u-1', created_at: future });
+    tables.memberships.push(
+      { team_id: 't-1', user_id: 'u-1', role: 'owner', created_at: future },
+      { team_id: 't-1', user_id: 'u-2', role: 'viewer', created_at: future }
+    );
+    tables.environments.push({
+      id: 'e-1', team_id: 't-1', name: 'stg', env_class: 'staging',
+      is_destructive_enabled: 0, require_two_person_approval: 1, capabilities_json: '{}', created_by: 'u-1', created_at: future,
+    });
+    tables.agents.push({
+      id: 'a-1', team_id: 't-1', environment_id: 'e-1', name: 'ag',
+      token_hash: await sha256Hex('fca_1'), status: 'online', revoked_at: null,
+    });
+    tables.jobs.push({
+      id: 'j-1', team_id: 't-1', environment_id: 'e-1', agent_id: 'a-1', scenario_id: 'fc-06-replication-health',
+      status: 'running', lease_token_hash: await sha256Hex('l1'), lease_expires_at: future,
+      idempotency_key: 'k1', options_json: '{}', requested_by: 'u-1', created_at: future,
+    });
+
+    // Upload initial 50-byte JSON and 40-byte HTML artifacts
+    const upJson = await handleRequest(new Request('https://api.test/api/agent/jobs/j-1/report/json', {
+      method: 'PUT', headers: { Authorization: 'Bearer fca_1', 'X-Job-Lease': 'l1' }, body: 'j'.repeat(50),
+    }), env);
+    expect(upJson.status).toBe(200);
+    const upHtml = await handleRequest(new Request('https://api.test/api/agent/jobs/j-1/report/html', {
+      method: 'PUT', headers: { Authorization: 'Bearer fca_1', 'X-Job-Lease': 'l1' }, body: 'h'.repeat(40),
+    }), env);
+    expect(upHtml.status).toBe(200);
+    expect(tables.usage_counters[0].d1_artifact_bytes_stored).toBe(90);
+
+    // Concurrent uploads targeting the same JSON artifact respect 200-byte cap
+    const [cu1, cu2] = await Promise.all([
+      handleRequest(new Request('https://api.test/api/agent/jobs/j-1/report/json', {
+        method: 'PUT', headers: { Authorization: 'Bearer fca_1', 'X-Job-Lease': 'l1' }, body: 'x'.repeat(120),
+      }), env),
+      handleRequest(new Request('https://api.test/api/agent/jobs/j-1/report/json', {
+        method: 'PUT', headers: { Authorization: 'Bearer fca_1', 'X-Job-Lease': 'l1' }, body: 'y'.repeat(120),
+      }), env),
+    ]);
+    expect([cu1.status, cu2.status]).toContain(200);
+    const actualSum = tables.report_artifacts.reduce((acc, a) => acc + Number(a.size_bytes), 0);
+    expect(actualSum).toBeLessThanOrEqual(200);
+    expect(tables.usage_counters[0].d1_artifact_bytes_stored).toBe(actualSum);
+
+    // Cancel job -> deletes both partial artifacts and resets d1_artifact_bytes_stored to 0
+    const cancelRes = await handleRequest(new Request('https://api.test/api/v1/teams/t-1/jobs/j-1/cancel', {
+      method: 'POST', headers: { Cookie: 'fc_session=tok-1', 'X-CSRF-Token': 'csrf-1' },
+    }), env);
+    expect(cancelRes.status).toBe(200);
+    expect(tables.report_artifacts).toHaveLength(0);
+    expect(tables.usage_counters[0].d1_artifact_bytes_stored).toBe(0);
+
+    // Cancelling again (already terminal) -> 409, does not underflow bytes
+    const cancelAgain = await handleRequest(new Request('https://api.test/api/v1/teams/t-1/jobs/j-1/cancel', {
+      method: 'POST', headers: { Cookie: 'fc_session=tok-1', 'X-CSRF-Token': 'csrf-1' },
+    }), env);
+    expect(cancelAgain.status).toBe(409);
+    expect(tables.usage_counters[0].d1_artifact_bytes_stored).toBe(0);
+
+    // Verify member role update, invitation create, env patch, agent rotate/revoke all record D1 writes
+    const writesBefore = tables.usage_counters[0].d1_writes;
+    await handleRequest(new Request('https://api.test/api/v1/teams/t-1/members/u-2', {
+      method: 'PATCH',
+      headers: { Cookie: 'fc_session=tok-1', 'X-CSRF-Token': 'csrf-1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'operator' }),
+    }), env);
+    await handleRequest(new Request('https://api.test/api/v1/teams/t-1/invitations', {
+      method: 'POST',
+      headers: { Cookie: 'fc_session=tok-1', 'X-CSRF-Token': 'csrf-1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'viewer' }),
+    }), env);
+    await handleRequest(new Request('https://api.test/api/v1/teams/t-1/environments/e-1', {
+      method: 'PATCH',
+      headers: { Cookie: 'fc_session=tok-1', 'X-CSRF-Token': 'csrf-1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_destructive_enabled: false, require_two_person_approval: true }),
+    }), env);
+    await handleRequest(new Request('https://api.test/api/v1/teams/t-1/agents/a-1/rotate-token', {
+      method: 'POST', headers: { Cookie: 'fc_session=tok-1', 'X-CSRF-Token': 'csrf-1' },
+    }), env);
+    await handleRequest(new Request('https://api.test/api/v1/teams/t-1/agents/a-1/revoke', {
+      method: 'POST', headers: { Cookie: 'fc_session=tok-1', 'X-CSRF-Token': 'csrf-1' },
+    }), env);
+    expect(tables.usage_counters[0].d1_writes).toBe(writesBefore + 5 * 3);
+
+    // Expired and revoked invitations are rejected
+    tables.invitations.push(
+      { id: 'inv-exp', team_id: 't-1', token_hash: await sha256Hex('tok_exp'), role: 'viewer', invited_email: '', created_by: 'u-1', expires_at: past, accepted_by: null, accepted_at: null, revoked_at: null, created_at: past },
+      { id: 'inv-rev', team_id: 't-1', token_hash: await sha256Hex('tok_rev'), role: 'viewer', invited_email: '', created_by: 'u-1', expires_at: future, accepted_by: null, accepted_at: null, revoked_at: future, created_at: future }
+    );
+    const expRes = await handleRequest(new Request('https://api.test/api/v1/invitations/accept', {
+      method: 'POST', headers: { Cookie: 'fc_session=tok-1', 'X-CSRF-Token': 'csrf-1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: 'tok_exp' }),
+    }), env);
+    expect(expRes.status).toBe(410);
+    const revRes = await handleRequest(new Request('https://api.test/api/v1/invitations/accept', {
+      method: 'POST', headers: { Cookie: 'fc_session=tok-1', 'X-CSRF-Token': 'csrf-1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: 'tok_rev' }),
+    }), env);
+    expect(revRes.status).toBe(404);
+  });
+
+  it('rolls back invitation consumption if membership/audit batch fails', async () => {
+    const { env, tables } = createMockEnv();
+    const future = new Date(Date.now() + 3600_000).toISOString();
+    tables.users.push({ id: 'u-2', github_id: '2', github_login: 'u2', display_name: 'U2', avatar_url: '', email: '', created_at: future });
+    tables.sessions.push({ id: 's-2', user_id: 'u-2', token_hash: await sha256Hex('tok-2'), csrf_token: 'csrf-2', expires_at: future });
+    tables.invitations.push({
+      id: 'inv-rec', team_id: 't-1', token_hash: await sha256Hex('tok_rec'), role: 'operator',
+      invited_email: '', created_by: 'u-1', expires_at: future, accepted_by: null, accepted_at: null, revoked_at: null, created_at: future,
+    });
+
+    const origBatch = env.DB.batch.bind(env.DB);
+    (env.DB as any).batch = async () => {
+      throw new Error('simulated D1 batch failure');
+    };
+
+    const failRes = await handleRequest(new Request('https://api.test/api/v1/invitations/accept', {
+      method: 'POST', headers: { Cookie: 'fc_session=tok-2', 'X-CSRF-Token': 'csrf-2', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: 'tok_rec' }),
+    }), env);
+    expect(failRes.status).toBe(500);
+    expect(tables.invitations[0].accepted_at).toBeNull();
+    expect(tables.invitations[0].accepted_by).toBeNull();
+    expect(tables.memberships).toHaveLength(0);
+    (env.DB as any).batch = origBatch;
+  });
+
+  it('restores original artifact when lease expires during replacement upload', async () => {
+    const { env, tables } = createMockEnv({ FREE_TIER_D1_ARTIFACTS_MAX_BYTES: '500' });
+    const future = new Date(Date.now() + 3600_000).toISOString();
+    const past = new Date(Date.now() - 60_000).toISOString();
+    tables.users.push({ id: 'u-1', github_id: '1', github_login: 'op', display_name: 'Op', avatar_url: '', email: '', created_at: future });
+    tables.sessions.push({ id: 's-1', user_id: 'u-1', token_hash: await sha256Hex('tok-1'), csrf_token: 'csrf-1', expires_at: future });
+    tables.teams.push({ id: 't-1', name: 'T1', slug: 't1', created_by: 'u-1', created_at: future });
+    tables.memberships.push({ team_id: 't-1', user_id: 'u-1', role: 'owner', created_at: future });
+    tables.agents.push({ id: 'a-1', team_id: 't-1', environment_id: 'e-1', name: 'ag', token_hash: await sha256Hex('fca_1'), status: 'online', revoked_at: null });
+    tables.jobs.push({
+      id: 'j-exp', team_id: 't-1', environment_id: 'e-1', agent_id: 'a-1', scenario_id: 'fc-06-replication-health',
+      status: 'running', lease_token_hash: await sha256Hex('l1'), lease_expires_at: future,
+      idempotency_key: 'ke', options_json: '{}', requested_by: 'u-1', created_at: future,
+    });
+    tables.reports.push({
+      id: 'r-exp', job_id: 'j-exp', team_id: 't-1', environment_id: 'e-1', scenario_id: 'fc-06-replication-health',
+      outcome: 'passed', r2_key_json: 'teams/t-1/jobs/j-exp/report.json', checksum_sha256: 'chk', size_bytes: 12,
+    });
+
+    await handleRequest(new Request('https://api.test/api/agent/jobs/j-exp/report/json', {
+      method: 'PUT', headers: { Authorization: 'Bearer fca_1', 'X-Job-Lease': 'l1' }, body: '{"v":"good"}',
+    }), env);
+
+    // Expire lease right as the replacement INSERT runs
+    const origPrepare = env.DB.prepare.bind(env.DB);
+    let expiredOnce = false;
+    (env.DB as any).prepare = (sql: string) => {
+      if (!expiredOnce && sql.includes('INSERT INTO report_artifacts')) {
+        expiredOnce = true;
+        tables.jobs[0].lease_expires_at = past;
+      }
+      return origPrepare(sql);
+    };
+
+    const repRes = await handleRequest(new Request('https://api.test/api/agent/jobs/j-exp/report/json', {
+      method: 'PUT', headers: { Authorization: 'Bearer fca_1', 'X-Job-Lease': 'l1' }, body: '{"v":"stale-new"}',
+    }), env);
+    expect(repRes.status).toBe(409);
+    (env.DB as any).prepare = origPrepare;
+
+    // Original good artifact is still downloadable and usage counter is unchanged
+    const dl = await handleRequest(new Request('https://api.test/api/v1/teams/t-1/reports/r-exp?format=json', {
+      headers: { Cookie: 'fc_session=tok-1' },
+    }), env);
+    expect(dl.status).toBe(200);
+    expect(await dl.text()).toBe('{"v":"good"}');
+    expect(tables.usage_counters[0].d1_artifact_bytes_stored).toBe(12);
   });
 });

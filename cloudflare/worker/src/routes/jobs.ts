@@ -3,7 +3,7 @@ import { requireSession } from '../auth/session';
 import { requireTeamRole } from '../auth/rbac';
 import { evaluateScenarioSupport, SCENARIO_CATALOG } from '../jobs/scenarios';
 import { recordAudit } from './teams';
-import { enforceD1DailyWriteCap, recordUsage } from '../security/quotas';
+import { deleteJobArtifactsAndMeasure, enforceD1DailyWriteCap, recordUsage } from '../security/quotas';
 
 export async function handleJobAndReportRoutes(req: Request, env: Env, url: URL): Promise<Response | null> {
   const path = url.pathname;
@@ -100,17 +100,20 @@ export async function handleJobAndReportRoutes(req: Request, env: Env, url: URL)
 
     if (req.method === 'DELETE' && reportId) {
       await requireTeamRole(env.DB, sess.user.id, teamId, 'admin');
+      await enforceD1DailyWriteCap(env);
       const rep = await env.DB.prepare('SELECT * FROM reports WHERE id = ? AND team_id = ?')
         .bind(reportId, teamId)
         .first<any>();
       if (!rep) throw new HttpError(404, 'report_not_found', 'Report not found');
 
-      await env.DB.batch([
-        env.DB.prepare('DELETE FROM report_artifacts WHERE job_id = ? AND team_id = ?').bind(rep.job_id, teamId),
-        env.DB.prepare('DELETE FROM reports WHERE id = ? AND team_id = ?').bind(reportId, teamId),
-      ]);
-      await recordUsage(env.DB, teamId, { workerRequests: 1, d1Writes: 2, d1ArtifactBytes: -Number(rep.size_bytes || 0) });
+      const cleaned = await deleteJobArtifactsAndMeasure(env.DB, teamId, rep.job_id);
+      await env.DB.prepare('DELETE FROM reports WHERE id = ? AND team_id = ?').bind(reportId, teamId).run();
       await recordAudit(env.DB, teamId, sess.user.id, null, 'report.deleted', 'report', reportId, {});
+      await recordUsage(env.DB, teamId, {
+        workerRequests: 1,
+        d1Writes: cleaned.deleted ? 3 : 2,
+        d1ArtifactBytes: cleaned.deleted ? -cleaned.removedBytes : 0,
+      });
       return jsonResponse({ status: 'deleted', id: reportId });
     }
   }
@@ -257,6 +260,7 @@ export async function handleJobAndReportRoutes(req: Request, env: Env, url: URL)
 
   if (jobId && req.method === 'POST' && sub === 'cancel') {
     await requireTeamRole(env.DB, sess.user.id, teamId, 'operator');
+    await enforceD1DailyWriteCap(env);
     const now = new Date().toISOString();
     const res = await env.DB.prepare(
       `UPDATE jobs
@@ -268,10 +272,14 @@ export async function handleJobAndReportRoutes(req: Request, env: Env, url: URL)
     if (!res.meta.changes) {
       throw new HttpError(409, 'job_cannot_cancel', 'Job not found or already terminal');
     }
-    // Clean up any partial uploaded artifacts for this cancelled job so quota is not consumed.
-    await env.DB.prepare('DELETE FROM report_artifacts WHERE job_id = ? AND team_id = ?').bind(jobId, teamId).run();
+    // Clean up any partial uploaded artifacts for this cancelled job and reconcile d1_artifact_bytes_stored.
+    const cleaned = await deleteJobArtifactsAndMeasure(env.DB, teamId, jobId);
     await recordAudit(env.DB, teamId, sess.user.id, null, 'job.cancelled', 'job', jobId, {});
-    await recordUsage(env.DB, teamId, { workerRequests: 1, d1Writes: 3 });
+    await recordUsage(env.DB, teamId, {
+      workerRequests: 1,
+      d1Writes: cleaned.deleted ? 3 : 2,
+      d1ArtifactBytes: cleaned.deleted ? -cleaned.removedBytes : 0,
+    });
     return jsonResponse({ id: jobId, status: 'cancelled' });
   }
 

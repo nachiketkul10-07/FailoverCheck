@@ -75,6 +75,7 @@ export async function handleEnvironmentRoutes(req: Request, env: Env, url: URL):
 
   if (envId && req.method === 'PATCH' && !sub) {
     await requireTeamRole(env.DB, sess.user.id, teamId, 'admin');
+    await enforceD1DailyWriteCap(env);
     const existing = await env.DB.prepare(
       'SELECT id, env_class FROM environments WHERE id = ? AND team_id = ?'
     )
@@ -98,6 +99,7 @@ export async function handleEnvironmentRoutes(req: Request, env: Env, url: URL):
       is_destructive_enabled: Boolean(destructive),
       require_two_person_approval: Boolean(twoPerson),
     });
+    await recordUsage(env.DB, teamId, { workerRequests: 1, d1Writes: 2 });
     return jsonResponse({ id: envId, is_destructive_enabled: Boolean(destructive), require_two_person_approval: Boolean(twoPerson) });
   }
 

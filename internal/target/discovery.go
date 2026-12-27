@@ -23,6 +23,9 @@ func ValidateLabSchema(schema string) (string, error) {
 	if !safeSchemaPattern.MatchString(s) {
 		return "", fmt.Errorf("invalid lab_schema %q: must match ^[a-z][a-z0-9_]{0,31}$", schema)
 	}
+	if s == "public" {
+		return "", fmt.Errorf("invalid lab_schema %q: cannot use public schema; use an isolated schema such as failovercheck_lab", s)
+	}
 	return s, nil
 }
 

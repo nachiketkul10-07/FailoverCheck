@@ -131,7 +131,10 @@ func ExecuteJob(
 	}
 	defer cleanupLabRunRows(pool, labSchema, job.ID)
 
-	wl := workload.NewRunnerInSchema(pool, job.ID, labSchema)
+	wl, err := workload.NewRunnerInSchema(pool, job.ID, labSchema)
+	if err != nil {
+		return ExecutionResult{Status: "blocked", ErrorMessage: err.Error()}
+	}
 	wlCtx, wlCancel := context.WithCancel(ctx)
 	wlDone := make(chan struct{})
 	go func() {
@@ -341,10 +344,14 @@ func checkPrerequisites(scenarioID string, c target.Capabilities) string {
 }
 
 func ensureIsolatedLabSchema(ctx context.Context, pool *pgxpool.Pool, labSchema string) error {
-	if _, err := pool.Exec(ctx, fmt.Sprintf("CREATE SCHEMA IF NOT EXISTS %s", labSchema)); err != nil {
+	safeSchema, err := target.ValidateLabSchema(labSchema)
+	if err != nil {
 		return err
 	}
-	_, err := pool.Exec(ctx, fmt.Sprintf(`
+	if _, err := pool.Exec(ctx, fmt.Sprintf("CREATE SCHEMA IF NOT EXISTS %s", safeSchema)); err != nil {
+		return err
+	}
+	_, err = pool.Exec(ctx, fmt.Sprintf(`
 		CREATE TABLE IF NOT EXISTS %s.fc_workload_ops (
 			operation_id UUID PRIMARY KEY,
 			run_id TEXT NOT NULL,
@@ -355,7 +362,7 @@ func ensureIsolatedLabSchema(ctx context.Context, pool *pgxpool.Pool, labSchema 
 			phase TEXT NOT NULL,
 			served_by_port INT NOT NULL,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-		)`, labSchema))
+		)`, safeSchema))
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "25006" {
@@ -367,10 +374,14 @@ func ensureIsolatedLabSchema(ctx context.Context, pool *pgxpool.Pool, labSchema 
 }
 
 func cleanupLabRunRows(pool *pgxpool.Pool, labSchema, runID string) {
+	safeSchema, err := target.ValidateLabSchema(labSchema)
+	if err != nil {
+		return
+	}
 	cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	// Delete ONLY rows belonging to this FailoverCheck run_id inside the isolated schema
-	_, _ = pool.Exec(cCtx, fmt.Sprintf("DELETE FROM %s.fc_workload_ops WHERE run_id = $1", labSchema), runID)
+	_, _ = pool.Exec(cCtx, fmt.Sprintf("DELETE FROM %s.fc_workload_ops WHERE run_id = $1", safeSchema), runID)
 	_ = uuid.Nil
 }
 

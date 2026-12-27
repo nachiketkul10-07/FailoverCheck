@@ -1,6 +1,7 @@
 import { AgentCapabilities, Env, HttpError, JobStatus, jsonResponse } from '../types';
 import { randomToken, sanitizeText, sha256Hex } from '../security/crypto';
 import {
+  deleteJobArtifactsAndMeasure,
   enforceD1ArtifactStorageCap,
   enforceD1DailyWriteCap,
   getFreeTierCaps,
@@ -98,6 +99,7 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
 
   // 1. Atomic one-time enrollment exchange (enrollment_code -> long-lived agent token)
   if (req.method === 'POST' && path === '/api/agent/enroll') {
+    await enforceD1DailyWriteCap(env);
     const body = (await req.json()) as {
       enrollment_code?: string;
       hostname?: string;
@@ -203,6 +205,7 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
 
   // 2. Heartbeat + capability report (kept for compatibility)
   if (req.method === 'POST' && path === '/api/agent/heartbeat') {
+    await enforceD1DailyWriteCap(env);
     const body = (await req.json()) as {
       version?: string;
       hostname?: string;
@@ -273,6 +276,7 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
   // 5. Append job progress events & renew lease atomically via conditional UPDATE
   const eventsMatch = path.match(/^\/api\/agent\/jobs\/([^/]+)\/events$/);
   if (eventsMatch && req.method === 'POST') {
+    await enforceD1DailyWriteCap(env);
     const jobId = eventsMatch[1];
     const body = (await req.json()) as {
       lease_token?: string;
@@ -347,10 +351,10 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
     }
     const r2Key = `teams/${agent.team_id}/jobs/${jobId}/report.${format === 'junit' ? 'xml' : format}`;
     const existingArt = await env.DB.prepare(
-      'SELECT size_bytes FROM report_artifacts WHERE r2_key = ? AND team_id = ?'
+      'SELECT body_text, content_type, size_bytes FROM report_artifacts WHERE r2_key = ? AND team_id = ?'
     )
       .bind(r2Key, agent.team_id)
-      .first<{ size_bytes: number }>();
+      .first<{ body_text: string; content_type: string; size_bytes: number }>();
     const prevBytes = Number(existingArt?.size_bytes ?? 0);
     await enforceD1ArtifactStorageCap(env, Math.max(0, byteSize - prevBytes));
 
@@ -364,16 +368,42 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
     await env.DB.prepare(
       `INSERT INTO report_artifacts (r2_key, team_id, job_id, format, content_type, body_text, size_bytes, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (r2_key) DO UPDATE SET body_text = excluded.body_text, size_bytes = excluded.size_bytes`
+       ON CONFLICT (r2_key) DO UPDATE SET body_text = excluded.body_text, content_type = excluded.content_type, size_bytes = excluded.size_bytes`
     )
       .bind(r2Key, agent.team_id, jobId, format, contentType, rawBody, byteSize, now)
       .run();
 
-    // Post-insert concurrent cap check & lease check: roll back on cap overrun or stale lease
+    const rollbackUpload = async () => {
+      if (existingArt) {
+        await env.DB.prepare(
+          `UPDATE report_artifacts
+           SET body_text = ?, content_type = ?, size_bytes = ?
+           WHERE r2_key = ? AND team_id = ? AND body_text = ? AND size_bytes = ?`
+        )
+          .bind(
+            existingArt.body_text,
+            existingArt.content_type,
+            existingArt.size_bytes,
+            r2Key,
+            agent.team_id,
+            rawBody,
+            byteSize
+          )
+          .run();
+      } else {
+        await env.DB.prepare(
+          'DELETE FROM report_artifacts WHERE r2_key = ? AND team_id = ? AND body_text = ? AND size_bytes = ?'
+        )
+          .bind(r2Key, agent.team_id, rawBody, byteSize)
+          .run();
+      }
+    };
+
+    // Post-insert concurrent cap check & lease check: restore previous artifact or remove only our failed insert
     const { d1ArtifactsMaxBytes } = getFreeTierCaps(env);
     const totalAfter = await getTotalD1ArtifactBytes(env.DB);
     if (totalAfter > d1ArtifactsMaxBytes) {
-      await env.DB.prepare('DELETE FROM report_artifacts WHERE r2_key = ?').bind(r2Key).run();
+      await rollbackUpload();
       throw new HttpError(507, 'free_tier_storage_cap_reached', 'D1 artifact storage cap exceeded by concurrent upload');
     }
 
@@ -386,7 +416,7 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
       .bind(jobId, agent.team_id, agent.id, leaseHash, new Date().toISOString())
       .first();
     if (!stillActive) {
-      await env.DB.prepare('DELETE FROM report_artifacts WHERE r2_key = ?').bind(r2Key).run();
+      await rollbackUpload();
       throw new HttpError(409, 'invalid_job_lease', 'Job lease expired or was cancelled during upload');
     }
 
@@ -495,9 +525,13 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
       }
       const hasReport = await env.DB.prepare('SELECT id FROM reports WHERE job_id = ?').bind(jobId).first();
       if (!hasReport) {
-        await env.DB.prepare('DELETE FROM report_artifacts WHERE job_id = ? AND team_id = ?')
-          .bind(jobId, agent.team_id)
-          .run();
+        const cleaned = await deleteJobArtifactsAndMeasure(env.DB, agent.team_id, jobId);
+        if (cleaned.deleted) {
+          await recordUsage(env.DB, agent.team_id, {
+            d1Writes: 1,
+            d1ArtifactBytes: -cleaned.removedBytes,
+          });
+        }
       }
       throw new HttpError(409, 'job_lease_lost_or_cancelled', 'Cannot complete job: cancelled, expired, or reassigned');
     }

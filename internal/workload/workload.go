@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -82,14 +83,58 @@ type Runner struct {
 	firstAfterFault *time.Time
 }
 
-func NewRunner(pool *pgxpool.Pool, runID string) *Runner {
-	return NewRunnerInSchema(pool, runID, "")
+var identPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// ValidateIdentifier validates a single PostgreSQL schema or table identifier.
+func ValidateIdentifier(ident string) (string, error) {
+	s := strings.TrimSpace(ident)
+	if !identPattern.MatchString(s) {
+		return "", fmt.Errorf("invalid postgresql identifier %q", ident)
+	}
+	return s, nil
 }
 
-func NewRunnerInSchema(pool *pgxpool.Pool, runID, schema string) *Runner {
+// ValidateTableRef validates an unqualified table name or schema.table reference.
+func ValidateTableRef(tableRef string) (string, error) {
+	s := strings.TrimSpace(tableRef)
+	parts := strings.Split(s, ".")
+	switch len(parts) {
+	case 1:
+		return ValidateIdentifier(parts[0])
+	case 2:
+		schema, err := ValidateIdentifier(parts[0])
+		if err != nil {
+			return "", err
+		}
+		if schema == "public" {
+			return "", fmt.Errorf("refusing qualified table reference in public schema: %q", tableRef)
+		}
+		tbl, err := ValidateIdentifier(parts[1])
+		if err != nil {
+			return "", err
+		}
+		return schema + "." + tbl, nil
+	default:
+		return "", fmt.Errorf("invalid table reference %q", tableRef)
+	}
+}
+
+func NewRunner(pool *pgxpool.Pool, runID string) *Runner {
+	r, _ := NewRunnerInSchema(pool, runID, "")
+	return r
+}
+
+func NewRunnerInSchema(pool *pgxpool.Pool, runID, schema string) (*Runner, error) {
 	tableRef := "fc_workload_ops"
-	if schema != "" {
-		tableRef = schema + ".fc_workload_ops"
+	if strings.TrimSpace(schema) != "" {
+		safeSchema, err := ValidateIdentifier(schema)
+		if err != nil {
+			return nil, err
+		}
+		if safeSchema == "public" {
+			return nil, fmt.Errorf("refusing customer workload runner in public schema")
+		}
+		tableRef = safeSchema + ".fc_workload_ops"
 	}
 	r := &Runner{
 		pool:     pool,
@@ -98,7 +143,7 @@ func NewRunnerInSchema(pool *pgxpool.Pool, runID, schema string) *Runner {
 	}
 	r.admitCond = sync.NewCond(&r.admitMu)
 	r.currentPhase.Store(models.RunBaseline)
-	return r
+	return r, nil
 }
 
 func (r *Runner) SetPhase(phase models.RunState) {
@@ -457,11 +502,15 @@ func ExecIdempotentWrite(ctx context.Context, pool *pgxpool.Pool, opID, runID, c
 // ExecIdempotentWriteInTable inserts an operation into the specified qualified table
 // and, on 23505 conflict, distinguishes an identical-payload duplicate retry from a payload-mismatch reuse.
 func ExecIdempotentWriteInTable(ctx context.Context, pool *pgxpool.Pool, tableRef, opID, runID, clientID string, seq int, payload, phase string) error {
+	safeTable, err := ValidateTableRef(tableRef)
+	if err != nil {
+		return err
+	}
 	pHash := hashPayload(payload)
-	_, err := pool.Exec(ctx, fmt.Sprintf(`
+	_, err = pool.Exec(ctx, fmt.Sprintf(`
 		INSERT INTO %s (operation_id, run_id, client_id, seq, payload_hash, payload, phase, served_by_port)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, inet_server_port())
-	`, tableRef), opID, runID, clientID, seq, pHash, payload, phase)
+	`, safeTable), opID, runID, clientID, seq, pHash, payload, phase)
 	if err == nil {
 		return nil
 	}
@@ -470,7 +519,7 @@ func ExecIdempotentWriteInTable(ctx context.Context, pool *pgxpool.Pool, tableRe
 		return err
 	}
 	var storedHash string
-	if qErr := pool.QueryRow(ctx, fmt.Sprintf("SELECT payload_hash FROM %s WHERE operation_id = $1", tableRef), opID).Scan(&storedHash); qErr != nil {
+	if qErr := pool.QueryRow(ctx, fmt.Sprintf("SELECT payload_hash FROM %s WHERE operation_id = $1", safeTable), opID).Scan(&storedHash); qErr != nil {
 		return qErr
 	}
 	return ClassifyConflict(pHash, storedHash)
