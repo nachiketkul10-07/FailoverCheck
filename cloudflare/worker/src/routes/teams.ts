@@ -222,20 +222,21 @@ export async function handleTeamRoutes(req: Request, env: Env, url: URL): Promis
   if (req.method === 'GET' && sub === 'usage') {
     await requireTeamRole(env.DB, sess.user.id, teamId, 'viewer');
     const counters = await env.DB.prepare(
-      'SELECT period_day, worker_requests, d1_writes, r2_bytes_stored, r2_ops FROM usage_counters WHERE team_id = ? ORDER BY period_day DESC LIMIT 30'
+      'SELECT period_day, worker_requests, d1_writes FROM usage_counters WHERE team_id = ? ORDER BY period_day DESC LIMIT 30'
     )
       .bind(teamId)
       .all();
-    const r2Row = await env.DB.prepare(
-      'SELECT COALESCE(SUM(size_bytes), 0) AS team_bytes, COUNT(*) AS report_count FROM reports WHERE team_id = ?'
+    const artRow = await env.DB.prepare(
+      'SELECT COALESCE(SUM(size_bytes), 0) AS team_bytes, COUNT(DISTINCT job_id) AS report_count FROM report_artifacts WHERE team_id = ?'
     )
       .bind(teamId)
       .first<{ team_bytes: number; report_count: number }>();
 
     return jsonResponse({
       caps: getFreeTierCaps(env),
-      team_r2_bytes: Number(r2Row?.team_bytes ?? 0),
-      team_report_count: Number(r2Row?.report_count ?? 0),
+      team_d1_artifact_bytes: Number(artRow?.team_bytes ?? 0),
+      team_report_count: Number(artRow?.report_count ?? 0),
+      artifact_store: 'd1_bounded',
       daily_counters: counters.results || [],
     });
   }

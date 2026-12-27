@@ -12,14 +12,15 @@ import (
 const Version = "1.0.0-agent"
 
 type Config struct {
-	CloudAPIURL   string              `json:"cloud_api_url"`
-	AgentID       string              `json:"agent_id,omitempty"`
-	TeamID        string              `json:"team_id,omitempty"`
-	EnvironmentID string              `json:"environment_id,omitempty"`
-	AgentToken    string              `json:"agent_token,omitempty"`
-	StatePath     string              `json:"state_path,omitempty"`
-	PollIntervalS int                 `json:"poll_interval_sec,omitempty"`
-	Target        target.TargetConfig `json:"target"`
+	CloudAPIURL        string              `json:"cloud_api_url"`
+	AgentID            string              `json:"agent_id,omitempty"`
+	TeamID             string              `json:"team_id,omitempty"`
+	EnvironmentID      string              `json:"environment_id,omitempty"`
+	AgentToken         string              `json:"agent_token,omitempty"`
+	StatePath          string              `json:"state_path,omitempty"`
+	PollIntervalS      int                 `json:"poll_interval_sec,omitempty"`
+	DiscoveryIntervalS int                 `json:"discovery_interval_sec,omitempty"`
+	Target             target.TargetConfig `json:"target"`
 }
 
 func LoadConfig(path string) (Config, error) {
@@ -32,7 +33,10 @@ func LoadConfig(path string) (Config, error) {
 		return cfg, fmt.Errorf("parse agent config: %w", err)
 	}
 	if cfg.PollIntervalS <= 0 {
-		cfg.PollIntervalS = 5
+		cfg.PollIntervalS = 15
+	}
+	if cfg.DiscoveryIntervalS <= 0 {
+		cfg.DiscoveryIntervalS = 300
 	}
 	if cfg.StatePath == "" {
 		cfg.StatePath = "/var/lib/failovercheck/state.json"

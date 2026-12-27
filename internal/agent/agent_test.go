@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"failovercheck/internal/agentclient"
 	"failovercheck/internal/target"
@@ -47,5 +48,31 @@ func TestCheckPrerequisitesHonestNotSupported(t *testing.T) {
 	}
 	if reason := checkPrerequisites("fc-06-replication-health", caps); reason != "" {
 		t.Fatalf("expected fc-06 supported on connected postgres, got %q", reason)
+	}
+}
+
+func TestSnapshotHashIgnoresSampledAtAndBackoffBounded(t *testing.T) {
+	s1 := target.DiscoverySnapshot{
+		SampledAt:    time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC),
+		TopologyType: "streaming_replication",
+		Capabilities: target.Capabilities{PostgresConnected: true, HasReplica: true},
+	}
+	s2 := s1
+	s2.SampledAt = s1.SampledAt.Add(30 * time.Second)
+	if snapshotHash(s1) != snapshotHash(s2) {
+		t.Fatalf("expected identical hash when only SampledAt differs")
+	}
+
+	s3 := s1
+	s3.Capabilities.HasPatroni = true
+	if snapshotHash(s1) == snapshotHash(s3) {
+		t.Fatalf("expected different hash when capabilities change")
+	}
+
+	for f := 1; f <= 8; f++ {
+		d := nextBackoff(f, 2*time.Second, 60*time.Second)
+		if d < 2*time.Second || d > 70*time.Second {
+			t.Fatalf("unexpected backoff duration %v for failure=%d", d, f)
+		}
 	}
 }

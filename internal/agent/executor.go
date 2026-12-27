@@ -142,9 +142,25 @@ func ExecuteJob(
 
 	switch job.ScenarioID {
 	case "fc-05-tx-uncertainty":
-		wl.MarkRecoveryWindowStart(faultAt)
-		recordEv("recovery_verification", "idempotency_test", "workload", "writer", "Running isolated idempotent write and duplicate-conflict verification")
-		time.Sleep(1500 * time.Millisecond)
+		if cfg.Target.ToxiproxyURL != "" && cfg.Target.ToxiproxyPGProxy != "" {
+			tx := adapters.NewToxiproxyAdapter(cfg.Target.ToxiproxyURL)
+			if err := tx.SetEnabled(ctx, cfg.Target.ToxiproxyPGProxy, false); err != nil {
+				recErr = err
+			} else {
+				recordEv("fault_injection", "tx_cut_injected", "toxiproxy", cfg.Target.ToxiproxyPGProxy, "Severed PG proxy mid-workload to generate real uncertain transaction outcomes")
+				time.Sleep(1500 * time.Millisecond)
+				if err := tx.SetEnabled(ctx, cfg.Target.ToxiproxyPGProxy, true); err != nil {
+					recErr = err
+				} else {
+					wl.MarkRecoveryWindowStart(time.Now().UTC())
+					recordEv("recovery_verification", "tx_cut_restored", "toxiproxy", cfg.Target.ToxiproxyPGProxy, "Restored PG proxy; reconciling uncertain writes via operation_id")
+				}
+			}
+		} else {
+			wl.MarkRecoveryWindowStart(faultAt)
+			recordEv("recovery_verification", "idempotent_writes_only", "workload", "writer", "No fault proxy configured; running isolated idempotent write and duplicate/payload-mismatch verification only (no ambiguous-commit fault injected)")
+			time.Sleep(1500 * time.Millisecond)
+		}
 	case "fc-03-network-interruption":
 		tx := adapters.NewToxiproxyAdapter(cfg.Target.ToxiproxyURL)
 		if err := tx.SetEnabled(ctx, cfg.Target.ToxiproxyPGProxy, false); err != nil {

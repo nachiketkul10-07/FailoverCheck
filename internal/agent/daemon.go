@@ -2,7 +2,11 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"log/slog"
+	"math/rand"
 	"os"
 	"runtime"
 	"time"
@@ -10,6 +14,30 @@ import (
 	"failovercheck/internal/agentclient"
 	"failovercheck/internal/target"
 )
+
+func snapshotHash(snap target.DiscoverySnapshot) string {
+	snap.SampledAt = time.Time{}
+	b, _ := json.Marshal(snap)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func nextBackoff(failures int, base, max time.Duration) time.Duration {
+	if failures <= 0 {
+		return base
+	}
+	shift := failures
+	if shift > 6 {
+		shift = 6
+	}
+	d := base * time.Duration(1<<shift)
+	if d > max {
+		d = max
+	}
+	// +/- 20% jitter to avoid synchronized reconnect bursts
+	jitter := time.Duration(rand.Int63n(int64(d/5 + 1)))
+	return d - d/10 + jitter
+}
 
 func RunDaemon(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	client := agentclient.New(cfg.CloudAPIURL, cfg.AgentToken)
@@ -21,7 +49,6 @@ func RunDaemon(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	hostname, _ := os.Hostname()
 	osArch := runtime.GOOS + "/" + runtime.GOARCH
 
-	// Flush any pending completions from before a restart
 	for jobID, req := range state.ListPending() {
 		if err := client.CompleteJob(ctx, jobID, req); err == nil {
 			_ = state.RemovePending(jobID)
@@ -30,7 +57,17 @@ func RunDaemon(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	}
 
 	pollInterval := time.Duration(cfg.PollIntervalS) * time.Second
-	lastDiscovery := time.Time{}
+	if pollInterval <= 0 {
+		pollInterval = 15 * time.Second
+	}
+	discoveryInterval := time.Duration(cfg.DiscoveryIntervalS) * time.Second
+	if discoveryInterval <= 0 {
+		discoveryInterval = 5 * time.Minute
+	}
+
+	var lastDiscovery time.Time
+	var lastDiscHash string
+	consecutiveFailures := 0
 
 	for {
 		if ctx.Err() != nil {
@@ -38,21 +75,28 @@ func RunDaemon(ctx context.Context, cfg Config, logger *slog.Logger) error {
 		}
 
 		snap := target.Discover(ctx, cfg.Target)
-		if err := client.Heartbeat(ctx, Version, hostname, osArch, snap.Capabilities); err != nil {
-			logger.Warn("heartbeat failed", "err", err)
-		}
-		if time.Since(lastDiscovery) >= 30*time.Second {
+		curHash := snapshotHash(snap)
+		if curHash != lastDiscHash || time.Since(lastDiscovery) >= discoveryInterval {
 			if err := client.UploadDiscovery(ctx, snap); err != nil {
 				logger.Warn("discovery upload failed", "err", err)
 			} else {
 				lastDiscovery = time.Now()
+				lastDiscHash = curHash
 			}
 		}
 
-		job, err := client.ClaimJob(ctx)
+		// Combined heartbeat + job claim in 1 Worker request
+		job, err := client.Poll(ctx, Version, hostname, osArch, snap.Capabilities)
+		waitDur := pollInterval
 		if err != nil {
-			logger.Warn("job claim failed", "err", err)
-		} else if job != nil {
+			consecutiveFailures++
+			waitDur = nextBackoff(consecutiveFailures, 2*time.Second, 60*time.Second)
+			logger.Warn("poll failed; backing off", "err", err, "backoff", waitDur)
+		} else {
+			consecutiveFailures = 0
+		}
+
+		if job != nil {
 			logger.Info("claimed job", "job_id", job.ID, "scenario", job.ScenarioID)
 			res := ExecuteJob(ctx, cfg, *job, func(ev agentclient.JobEvent) {
 				_ = client.PostEvents(ctx, job.ID, job.LeaseToken, []agentclient.JobEvent{ev})
@@ -107,7 +151,7 @@ func RunDaemon(ctx context.Context, cfg Config, logger *slog.Logger) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(pollInterval):
+		case <-time.After(waitDur):
 		}
 	}
 }

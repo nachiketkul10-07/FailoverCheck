@@ -19,7 +19,7 @@ export const SCENARIO_CATALOG: ScenarioSpec[] = [
     requiresApproval: false,
     requiredCapabilities: ['postgres_connected'],
     description:
-      'Runs isolated writes in the failovercheck_lab schema using unique operation_id keys and verifies duplicate/payload-mismatch rejection.',
+      'Runs isolated writes in fc_workload_ops using unique operation_id keys and verifies duplicate/payload-mismatch rejection. Ambiguous-commit fault injection runs only when Toxiproxy is configured.',
   },
   {
     id: 'fc-02-planned-switchover',

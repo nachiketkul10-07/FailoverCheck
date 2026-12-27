@@ -239,19 +239,19 @@ export function TeamWorkspacePage() {
           <div className="dashgrid">
             <section className="panel">
               <div className="panelhead">
-                <h2>Free-Tier Usage &amp; R2 Storage</h2>
+                <h2>Free-Tier Usage &amp; D1 Artifact Storage</h2>
                 <span>QUOTA GUARD</span>
               </div>
               <div className="topo-wrap">
                 <div className="checkrow">
-                  <span>Stored R2 Reports</span>
+                  <span>Stored Reports (D1 Bounded)</span>
                   <b>{usageQuery.data?.team_report_count ?? 0} reports</b>
                 </div>
                 <div className="checkrow">
-                  <span>R2 Bytes Used</span>
+                  <span>D1 Artifact Bytes Used</span>
                   <b>
-                    {((usageQuery.data?.team_r2_bytes ?? 0) / (1024 * 1024)).toFixed(2)} MB /{' '}
-                    {((usageQuery.data?.caps.r2MaxBytes ?? 0) / (1024 * 1024)).toFixed(0)} MB cap
+                    {((usageQuery.data?.team_d1_artifact_bytes ?? 0) / (1024 * 1024)).toFixed(2)} MB /{' '}
+                    {((usageQuery.data?.caps.d1ArtifactsMaxBytes ?? 0) / (1024 * 1024)).toFixed(0)} MB cap
                   </b>
                 </div>
               </div>

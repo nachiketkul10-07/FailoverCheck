@@ -1,23 +1,20 @@
 # Cloudflare Staging Deployment & Production Cutover Guide
 
-## 1. Required GitHub / Cloudflare Configuration (Free Tier)
-1. Run `cloudflare/scripts/bootstrap-staging.sh` (requires `wrangler login` or `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`).
-2. Copy the created `database_id` into `cloudflare/worker/wrangler.jsonc` under `env.staging.d1_databases[0].database_id`.
-3. Configure Worker secrets via Wrangler:
-   - `GITHUB_CLIENT_ID`
-   - `GITHUB_CLIENT_SECRET`
-   - `SESSION_SECRET` (random 32+ byte string)
-4. Configure GitHub repository variables/secrets for `.github/workflows/cloudflare-team-ci.yml`:
-   - Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`
-   - Variables: `CLOUDFLARE_STAGING_ENABLED=true`, `STAGING_WORKER_URL=https://failovercheck-api-staging.<subdomain>.workers.dev`
+## 1. Canonical Deployment Architecture
+- **Frontend:** Cloudflare Pages (`failovercheck-team-staging.pages.dev` for staging, `failovercheck.pages.dev` for production) with Pages Functions proxy (`frontend/functions/api/[[path]].ts`) using server-side `WORKER_API_URL` (no `VITE_CLOUD_API_URL` public override).
+- **API & Storage:** Cloudflare Worker (`failovercheck-api-staging` / `failovercheck-api-prod`) + D1 (`failovercheck-staging` / `failovercheck-prod`), using D1 bounded artifact storage (`0002_report_artifacts.sql`) so no R2 billing/payment card is required.
 
-## 2. Staging Verification Checklist
-- `GET /health/live` returns `200`.
-- `GET /api/v1/health` returns `200` with `bindings: { d1: true, r2: true }`.
-- GitHub OAuth sign-in creates a session cookie and `/api/v1/auth/me` returns user + CSRF token.
-- Team creation, environment registration, agent enrollment, `fc-agent discover`, `fc-06-replication-health`, and R2 report download all succeed.
+## 2. Staging Setup & Verification
+1. Run `cloudflare/scripts/bootstrap-staging.sh` (fails loudly if any resource creation fails).
+2. Apply D1 migrations remotely (`0001_initial.sql` and `0002_report_artifacts.sql`).
+3. Set encrypted Worker secrets via `npx.cmd wrangler secret put <NAME> --env staging`: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `SESSION_SECRET`.
+4. Set `WORKER_API_URL` on the Cloudflare Pages project to the deployed staging Worker URL.
+5. Configure the staging GitHub OAuth App with homepage `https://failovercheck-team-staging.pages.dev` and callback `https://failovercheck-team-staging.pages.dev/api/v1/auth/github/callback`.
 
-## 3. Production Cutover & Rollback
-- Keep existing `failovercheck.pages.dev` and `failovercheck.onrender.com` untouched until staging passes all checks above.
-- Cutover: create `failovercheck-prod` D1 & `failovercheck-reports-prod` R2, deploy Worker `--env production`, and update `failovercheck.pages.dev` `VITE_CLOUD_API_URL` to the production Worker URL.
-- Rollback: redeploy previous `main` commit on Cloudflare Pages and re-point `VITE_API_BASE_URL` if needed.
+## 3. Production Cutover Plan (Requires Separate Approval)
+Note: **PR #1 (`feat/engineering-upgrade-v2`) has already been merged.** Deploying this Cloudflare-native platform requires opening and merging a **new PR from `feat/cloudflare-native-team-agent` to `main`**.
+1. Create production D1 (`failovercheck-prod`), apply `0001_initial.sql` + `0002_report_artifacts.sql`, and update `env.production.d1_databases[0].database_id` in `cloudflare/worker/wrangler.jsonc`.
+2. Create a production GitHub OAuth App (`https://failovercheck.pages.dev` and `https://failovercheck.pages.dev/api/v1/auth/github/callback`) and set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `SESSION_SECRET` on `--env production`.
+3. Deploy `failovercheck-api-prod` and set `WORKER_API_URL` on the `failovercheck` Pages project.
+4. Merge the new PR (`feat/cloudflare-native-team-agent` → `main`) only after explicit approval.
+5. **Rollback:** Revert the merge commit on `main` and redeploy Pages.

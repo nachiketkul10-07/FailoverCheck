@@ -71,9 +71,10 @@ export const cloudClient = {
     ),
   getUsage: (teamId: string) =>
     cloudReq<{
-      caps: { r2MaxBytes: number; d1DailyWritesCap: number };
-      team_r2_bytes: number;
+      caps: { d1ArtifactsMaxBytes: number; d1DailyWritesCap: number };
+      team_d1_artifact_bytes: number;
       team_report_count: number;
+      artifact_store: string;
     }>(`/api/v1/teams/${teamId}/usage`),
   listEnvironments: (teamId: string) =>
     cloudReq<{ environments: CloudEnvironment[] }>(`/api/v1/teams/${teamId}/environments`),

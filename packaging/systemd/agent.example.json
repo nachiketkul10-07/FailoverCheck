@@ -1,7 +1,8 @@
 {
-  "cloud_api_url": "https://failovercheck-api-staging.<your-subdomain>.workers.dev",
+  "cloud_api_url": "https://failovercheck-team-staging.pages.dev",
   "state_path": "/var/lib/failovercheck/state.json",
-  "poll_interval_sec": 5,
+  "poll_interval_sec": 15,
+  "discovery_interval_sec": 300,
   "target": {
     "writer_dsn": "postgres://failovercheck_ro:CHANGE_ME@127.0.0.1:6432/postgres?sslmode=require",
     "reader_dsn": "postgres://failovercheck_ro:CHANGE_ME@127.0.0.1:6433/postgres?sslmode=require",

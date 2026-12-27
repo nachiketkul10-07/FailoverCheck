@@ -14,11 +14,10 @@ export type JobStatus =
 
 export interface Env {
   DB: D1Database;
-  REPORTS_BUCKET?: R2Bucket;
   ENVIRONMENT: string;
   ALLOWED_ORIGINS: string;
-  FREE_TIER_R2_MAX_BYTES: string;
-  FREE_TIER_D1_DAILY_WRITES_CAP: string;
+  FREE_TIER_D1_ARTIFACTS_MAX_BYTES?: string;
+  FREE_TIER_D1_DAILY_WRITES_CAP?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
   GITHUB_CALLBACK_URL?: string;

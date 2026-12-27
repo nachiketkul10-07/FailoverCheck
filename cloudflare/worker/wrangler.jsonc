@@ -9,10 +9,10 @@
       "name": "failovercheck-api-staging",
       "vars": {
         "ENVIRONMENT": "staging",
-        "FRONTEND_URL": "https://failovercheck-team-staging.nachikulkarni333.workers.dev",
-        "GITHUB_CALLBACK_URL": "https://failovercheck-team-staging.nachikulkarni333.workers.dev/api/v1/auth/github/callback",
-        "ALLOWED_ORIGINS": "https://failovercheck-team-staging.nachikulkarni333.workers.dev,https://failovercheck-team-staging.pages.dev,http://localhost:5173",
-        "FREE_TIER_R2_MAX_BYTES": "52428800",
+        "FRONTEND_URL": "https://failovercheck-team-staging.pages.dev",
+        "GITHUB_CALLBACK_URL": "https://failovercheck-team-staging.pages.dev/api/v1/auth/github/callback",
+        "ALLOWED_ORIGINS": "https://failovercheck-team-staging.pages.dev,http://localhost:5173",
+        "FREE_TIER_D1_ARTIFACTS_MAX_BYTES": "52428800",
         "FREE_TIER_D1_DAILY_WRITES_CAP": "80000"
       },
       "d1_databases": [
@@ -28,8 +28,10 @@
       "name": "failovercheck-api-prod",
       "vars": {
         "ENVIRONMENT": "production",
+        "FRONTEND_URL": "https://failovercheck.pages.dev",
+        "GITHUB_CALLBACK_URL": "https://failovercheck.pages.dev/api/v1/auth/github/callback",
         "ALLOWED_ORIGINS": "https://failovercheck.pages.dev",
-        "FREE_TIER_R2_MAX_BYTES": "5368709120",
+        "FREE_TIER_D1_ARTIFACTS_MAX_BYTES": "52428800",
         "FREE_TIER_D1_DAILY_WRITES_CAP": "90000"
       },
       "d1_databases": [
@@ -38,12 +40,6 @@
           "database_name": "failovercheck-prod",
           "database_id": "REPLACE_WITH_PROD_D1_ID",
           "migrations_dir": "migrations"
-        }
-      ],
-      "r2_buckets": [
-        {
-          "binding": "REPORTS_BUCKET",
-          "bucket_name": "failovercheck-reports-prod"
         }
       ]
     }

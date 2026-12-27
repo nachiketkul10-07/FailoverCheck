@@ -1,30 +1,22 @@
 # FailoverCheck Cloud-Native Team Architecture
 
-## 1. Two-Plane Separation
-FailoverCheck separates the **Cloud Control Plane** (100% Cloudflare Free tier) from the **Customer Execution Plane** (native Linux `fc-agent` binary):
+## 1. Two-Plane Separation (100% No-Card Cloudflare Free Tier)
+FailoverCheck separates the **Cloud Control Plane** (Cloudflare Pages + Pages Functions + Workers + D1) from the **Customer Execution Plane** (native Linux `fc-agent` binary):
 
-- **Cloud Control Plane (Cloudflare):**
-  - **Cloudflare Pages:** Hosts the React + TypeScript control room (`frontend/`).
-  - **Cloudflare Workers (`cloudflare/worker/`):** Stateless HTTP API handling GitHub OAuth sessions, CSRF protection, RBAC (`owner > admin > operator > viewer`), environment registry, agent enrollment, job lease coordination, and R2 report access.
-  - **Cloudflare D1:** Relational SQLite store (`migrations/0001_initial.sql`) for users, teams, memberships, invitations, environments, agents, jobs, job events, report metadata, audit logs, and daily usage counters.
-  - **Cloudflare R2:** Private object storage for JSON, HTML, and JUnit XML evidence reports under tenant-scoped keys (`teams/<team_id>/jobs/<job_id>/report.<ext>`).
+- **Cloud Control Plane (Cloudflare Free, No Payment Card):**
+  - **Cloudflare Pages + Pages Functions (`frontend/functions/api/[[path]].ts`):** Hosts the React control room and proxies same-origin `/api/*` requests server-side via `WORKER_API_URL` (keeping `HttpOnly` OAuth session cookies first-party).
+  - **Cloudflare Workers (`cloudflare/worker/`):** Handles GitHub OAuth, CSRF validation, RBAC (`owner > admin > operator > viewer`), environment registry, atomic agent enrollment, conditional job leases, and report comparison.
+  - **Cloudflare D1:** Relational SQLite store (`0001_initial.sql`, `0002_report_artifacts.sql`) for metadata and bounded report artifacts (`512 KB` per artifact, `50 MB` total safety cap within D1's 5 GB Free tier — no R2 payment card required).
 - **Customer Execution Plane (`cmd/fc-agent/`):**
-  - Runs as an unprivileged native Linux systemd service (`fc-agent`).
-  - Connects outbound over HTTPS to the Cloudflare Worker (no public inbound ports, no Docker required).
+  - Runs as an unprivileged native Linux systemd service (`fc-agent`), polling outbound over HTTPS (`POST /api/agent/poll` every `15s` by default, with exponential backoff + jitter and hash-deduplicated discovery every `300s`).
   - Keeps PostgreSQL DSNs, passwords, and Patroni/HAProxy/Toxiproxy URLs strictly on the customer host (`/etc/failovercheck/agent.json`, `0600`).
 
-## 2. Capability & Scenario Matrix
-| Scenario | Read-Only / Destructive | Required Capabilities |
-|---|---|---|
-| `fc-06-replication-health` | Read-only | `postgres_connected` |
-| `fc-05-tx-uncertainty` | Isolated lab writes | `postgres_connected` |
-| `fc-02-planned-switchover` | Destructive (staging/dev + approval) | `postgres_connected`, `has_replica`, `has_patroni` |
-| `fc-01-primary-crash` | Destructive (staging/dev + approval) | `postgres_connected`, `has_replica`, `has_patroni`, `has_failover_adapter` |
-| `fc-03-network-interruption` | Destructive (staging/dev + approval) | `postgres_connected`, `has_toxiproxy` |
-| `fc-04-network-latency` | Destructive (staging/dev + approval) | `postgres_connected`, `has_toxiproxy` |
-| `fc-07-dcs-isolation` | Destructive (staging/dev + approval) | `postgres_connected`, `has_patroni`, `has_etcd`, `has_dcs_isolation_adapter` |
+## 2. Verification Scope & Honest Capability Matrix
+- **Live Staging Verified:** GitHub OAuth login, `HttpOnly` session cookies, team creation, invitations, environment registration, and agent enrollment/heartbeat/claim against Cloudflare staging.
+- **CI Native Linux Integration Verified:** Native Linux PostgreSQL primary + streaming replica (`pg_basebackup`, no Docker) with `fc-agent` executing **FC-06** (read-only diagnostics) and **FC-05** (isolated `fc_workload_ops` idempotent writes + duplicate/mismatch checks).
+- **Live Customer Failover Execution:** Not claimed as verified in staging; destructive scenarios (**FC-01**, **FC-02**, **FC-03**, **FC-04**, **FC-07**) require customer-side Patroni/systemd/Toxiproxy adapters, explicit staging opt-in, and two-person approval.
+- **FC-05 Scope:** Runs isolated idempotent writes and duplicate/payload-mismatch checks in `fc_workload_ops`; ambiguous-commit fault injection runs only when Toxiproxy is configured.
 
-## 3. Free-Tier Safeguards
-- R2 storage cap enforced in Worker (`FREE_TIER_R2_MAX_BYTES`, default 1 GB staging / 5 GB prod, below 10 GB free tier).
-- D1 daily write cap enforced in Worker (`FREE_TIER_D1_DAILY_WRITES_CAP`, default 80,000/day, below 100,000/day free tier).
-- No Cloudflare Containers, Durable Objects, or paid add-ons.
+## 3. Free-Tier Request & Storage Budget
+- **Default agent polling (`poll_interval_sec = 15`, combined `/api/agent/poll`):** ~`5,760` Worker requests/day and ~`11,520–17,280` D1 writes/day per connected agent.
+- **Realistic Free-tier capacity:** Suitable for small teams operating **1–5 connected agents** within Cloudflare Free limits (`100,000` Worker requests/day, `100,000` D1 writes/day, `5 GB` D1 storage). Usage is bounded by `FREE_TIER_D1_DAILY_WRITES_CAP` (`80,000`/day) and `FREE_TIER_D1_ARTIFACTS_MAX_BYTES` (`50 MB`).

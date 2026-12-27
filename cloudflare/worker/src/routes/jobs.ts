@@ -83,18 +83,6 @@ export async function handleJobAndReportRoutes(req: Request, env: Env, url: URL)
           ? 'application/xml; charset=utf-8'
           : 'application/json; charset=utf-8';
 
-      if (env.REPORTS_BUCKET) {
-        const obj = await env.REPORTS_BUCKET.get(key);
-        if (!obj) throw new HttpError(404, 'artifact_missing', 'Report artifact not found in R2');
-        return new Response(obj.body, {
-          status: 200,
-          headers: {
-            'Content-Type': ct,
-            'X-Content-Type-Options': 'nosniff',
-          },
-        });
-      }
-
       const art = await env.DB.prepare(
         'SELECT body_text, content_type FROM report_artifacts WHERE r2_key = ? AND team_id = ?'
       )
@@ -117,16 +105,11 @@ export async function handleJobAndReportRoutes(req: Request, env: Env, url: URL)
         .first<any>();
       if (!rep) throw new HttpError(404, 'report_not_found', 'Report not found');
 
-      const keys = [rep.r2_key_json, rep.r2_key_html, rep.r2_key_junit].filter(Boolean);
-      if (env.REPORTS_BUCKET && keys.length) {
-        await env.REPORTS_BUCKET.delete(keys);
-      } else {
-        await env.DB.prepare('DELETE FROM report_artifacts WHERE job_id = ? AND team_id = ?')
-          .bind(rep.job_id, teamId)
-          .run();
-      }
-      await env.DB.prepare('DELETE FROM reports WHERE id = ? AND team_id = ?').bind(reportId, teamId).run();
-      await recordUsage(env.DB, teamId, { r2Bytes: -Number(rep.size_bytes || 0), r2Ops: keys.length });
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM report_artifacts WHERE job_id = ? AND team_id = ?').bind(rep.job_id, teamId),
+        env.DB.prepare('DELETE FROM reports WHERE id = ? AND team_id = ?').bind(reportId, teamId),
+      ]);
+      await recordUsage(env.DB, teamId, { workerRequests: 1, d1Writes: 2, d1ArtifactBytes: -Number(rep.size_bytes || 0) });
       await recordAudit(env.DB, teamId, sess.user.id, null, 'report.deleted', 'report', reportId, {});
       return jsonResponse({ status: 'deleted', id: reportId });
     }
@@ -266,15 +249,21 @@ export async function handleJobAndReportRoutes(req: Request, env: Env, url: URL)
 
   if (jobId && req.method === 'POST' && sub === 'cancel') {
     await requireTeamRole(env.DB, sess.user.id, teamId, 'operator');
+    const now = new Date().toISOString();
     const res = await env.DB.prepare(
-      "UPDATE jobs SET status = 'cancelled', completed_at = ? WHERE id = ? AND team_id = ? AND status IN ('pending_approval', 'queued', 'leased', 'running')"
+      `UPDATE jobs
+       SET status = 'cancelled', completed_at = ?, lease_token_hash = NULL, lease_expires_at = NULL
+       WHERE id = ? AND team_id = ? AND status IN ('pending_approval', 'queued', 'leased', 'running')`
     )
-      .bind(new Date().toISOString(), jobId, teamId)
+      .bind(now, jobId, teamId)
       .run();
     if (!res.meta.changes) {
       throw new HttpError(409, 'job_cannot_cancel', 'Job not found or already terminal');
     }
+    // Clean up any partial uploaded artifacts for this cancelled job so quota is not consumed.
+    await env.DB.prepare('DELETE FROM report_artifacts WHERE job_id = ? AND team_id = ?').bind(jobId, teamId).run();
     await recordAudit(env.DB, teamId, sess.user.id, null, 'job.cancelled', 'job', jobId, {});
+    await recordUsage(env.DB, teamId, { workerRequests: 1, d1Writes: 3 });
     return jsonResponse({ id: jobId, status: 'cancelled' });
   }
 

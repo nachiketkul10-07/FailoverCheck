@@ -85,6 +85,22 @@ func (c *Client) Enroll(ctx context.Context, code, hostname, osArch, version str
 	return out, err
 }
 
+func (c *Client) Poll(ctx context.Context, version, hostname, osArch string, caps target.Capabilities) (*JobAssignment, error) {
+	var out struct {
+		Status string         `json:"status"`
+		Job    *JobAssignment `json:"job"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/agent/poll", true, map[string]any{
+		"version":      version,
+		"hostname":     hostname,
+		"os_arch":      osArch,
+		"capabilities": caps,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return out.Job, nil
+}
+
 func (c *Client) Heartbeat(ctx context.Context, version, hostname, osArch string, caps target.Capabilities) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/agent/heartbeat", true, map[string]any{
 		"version":      version,

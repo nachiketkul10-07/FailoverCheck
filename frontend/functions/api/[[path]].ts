@@ -2,10 +2,25 @@ interface PagesEnv {
   WORKER_API_URL?: string;
 }
 
-export const onRequest: PagesFunction<PagesEnv> = async (context) => {
-  const workerBase = (context.env.WORKER_API_URL || 'https://failovercheck-api-staging.nachikulkarni333.workers.dev').replace(/\/+$/, '');
+interface PagesContext {
+  request: Request;
+  env: PagesEnv;
+}
+
+export const onRequest = async (context: PagesContext): Promise<Response> => {
+  const rawBase = (context.env.WORKER_API_URL || '').trim().replace(/\/+$/, '');
+  if (!rawBase) {
+    return new Response(
+      JSON.stringify({
+        code: 'proxy_not_configured',
+        message: 'WORKER_API_URL environment variable is not configured on Pages',
+      }),
+      { status: 503, headers: { 'Content-Type': 'application/json; charset=utf-8' } }
+    );
+  }
+
   const incomingUrl = new URL(context.request.url);
-  const targetUrl = `${workerBase}${incomingUrl.pathname}${incomingUrl.search}`;
+  const targetUrl = `${rawBase}${incomingUrl.pathname}${incomingUrl.search}`;
 
   const headers = new Headers(context.request.headers);
   headers.set('X-Forwarded-Host', incomingUrl.host);
@@ -22,10 +37,9 @@ export const onRequest: PagesFunction<PagesEnv> = async (context) => {
   }
 
   const upstream = await fetch(targetUrl, init);
-  const outHeaders = new Headers(upstream.headers);
   return new Response(upstream.body, {
     status: upstream.status,
     statusText: upstream.statusText,
-    headers: outHeaders,
+    headers: new Headers(upstream.headers),
   });
 };

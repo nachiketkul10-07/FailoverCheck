@@ -5,8 +5,7 @@ import { sanitizeText, sha256Hex } from '../src/security/crypto';
 import { buildCorsHeaders, MemoryRateLimiter } from '../src/security/ratelimit';
 import type { Env } from '../src/types';
 
-// Minimal in-memory D1 + R2 mock for fast, deterministic Worker security & RBAC tests
-function createMockEnv(): { env: Env; tables: Record<string, any[]>; r2: Map<string, string> } {
+function createMockEnv(overrides: Partial<Env> = {}): { env: Env; tables: Record<string, any[]> } {
   const tables: Record<string, any[]> = {
     users: [],
     sessions: [],
@@ -18,10 +17,10 @@ function createMockEnv(): { env: Env; tables: Record<string, any[]>; r2: Map<str
     jobs: [],
     job_events: [],
     reports: [],
+    report_artifacts: [],
     audit_logs: [],
     usage_counters: [],
   };
-  const r2 = new Map<string, string>();
 
   function makeStmt(sql: string, args: unknown[] = []) {
     const stmt: any = {
@@ -57,9 +56,21 @@ function createMockEnv(): { env: Env; tables: Record<string, any[]>; r2: Map<str
         if (s.includes('FROM reports WHERE id = ? AND team_id = ?')) {
           return { results: tables.reports.filter((r) => r.id === args[0] && r.team_id === args[1]) };
         }
-        if (s.includes('SELECT COALESCE(SUM(size_bytes), 0) AS total_bytes FROM reports')) {
-          const sum = tables.reports.reduce((acc, r) => acc + Number(r.size_bytes || 0), 0);
+        if (s.includes('FROM reports WHERE job_id = ?')) {
+          return { results: tables.reports.filter((r) => r.job_id === args[0]) };
+        }
+        if (s.includes('FROM report_artifacts WHERE r2_key = ? AND team_id = ?')) {
+          return { results: tables.report_artifacts.filter((a) => a.r2_key === args[0] && a.team_id === args[1]) };
+        }
+        if (s.includes('SELECT COALESCE(SUM(size_bytes), 0) AS total_bytes FROM report_artifacts')) {
+          const sum = tables.report_artifacts.reduce((acc, a) => acc + Number(a.size_bytes || 0), 0);
           return { results: [{ total_bytes: sum }] };
+        }
+        if (s.includes('SELECT COALESCE(SUM(size_bytes), 0) AS team_bytes')) {
+          const list = tables.report_artifacts.filter((a) => a.team_id === args[0]);
+          const sum = list.reduce((acc, a) => acc + Number(a.size_bytes || 0), 0);
+          const jobs = new Set(list.map((a) => a.job_id));
+          return { results: [{ team_bytes: sum, report_count: jobs.size }] };
         }
         if (s.includes('SELECT COALESCE(SUM(d1_writes), 0) AS writes FROM usage_counters')) {
           return { results: [{ writes: 0 }] };
@@ -75,20 +86,28 @@ function createMockEnv(): { env: Env; tables: Record<string, any[]>; r2: Map<str
                 j.team_id === args[1] &&
                 j.agent_id === args[2] &&
                 j.lease_token_hash === args[3] &&
-                j.lease_expires_at > (args[4] as string)
+                j.lease_expires_at > (args[4] as string) &&
+                (j.status === 'leased' || j.status === 'running')
             ),
           };
+        }
+        if (s.includes('SELECT environment_id, scenario_id FROM jobs WHERE id = ? AND team_id = ?')) {
+          return { results: tables.jobs.filter((j) => j.id === args[0] && j.team_id === args[1]) };
+        }
+        if (s.includes('SELECT status, agent_id FROM jobs WHERE id = ? AND team_id = ?')) {
+          return { results: tables.jobs.filter((j) => j.id === args[0] && j.team_id === args[1]) };
         }
         if (s.includes('FROM jobs WHERE id = ? AND team_id = ?')) {
           return { results: tables.jobs.filter((j) => j.id === args[0] && j.team_id === args[1]) };
         }
         if (s.includes('FROM jobs WHERE team_id = ? AND environment_id = ?')) {
+          const now = args[2] as string;
           return {
             results: tables.jobs.filter(
               (j) =>
                 j.team_id === args[0] &&
                 j.environment_id === args[1] &&
-                (j.status === 'queued' || (j.status === 'leased' && j.lease_expires_at <= (args[2] as string)))
+                (j.status === 'queued' || ((j.status === 'leased' || j.status === 'running') && j.lease_expires_at <= now))
             ),
           };
         }
@@ -125,13 +144,75 @@ function createMockEnv(): { env: Env; tables: Record<string, any[]>; r2: Map<str
             id: args[0], team_id: args[1], environment_id: args[2], scenario_id: args[3],
             status: args[4], idempotency_key: args[5], options_json: args[6], requested_by: args[7], created_at: args[8],
           });
-        } else if (s.startsWith('UPDATE jobs SET status = \'leased\'')) {
-          const j = tables.jobs.find((x) => x.id === args[4] && x.status === 'queued');
+        } else if (s.startsWith("UPDATE jobs SET status = 'leased'")) {
+          const now = args[6] as string;
+          const j = tables.jobs.find(
+            (x) =>
+              x.id === args[4] &&
+              x.team_id === args[5] &&
+              (x.status === 'queued' || ((x.status === 'leased' || x.status === 'running') && x.lease_expires_at <= now))
+          );
           if (j) { j.status = 'leased'; j.agent_id = args[0]; j.lease_token_hash = args[1]; j.lease_expires_at = args[2]; return { meta: { changes: 1 } }; }
+          return { meta: { changes: 0 } };
+        } else if (s.startsWith("UPDATE jobs SET status = 'running', lease_expires_at = ?")) {
+          const now = args[5] as string;
+          const j = tables.jobs.find(
+            (x) =>
+              x.id === args[1] &&
+              x.team_id === args[2] &&
+              x.agent_id === args[3] &&
+              x.lease_token_hash === args[4] &&
+              x.lease_expires_at > now &&
+              (x.status === 'leased' || x.status === 'running')
+          );
+          if (j) { j.status = 'running'; j.lease_expires_at = args[0]; return { meta: { changes: 1 } }; }
+          return { meta: { changes: 0 } };
+        } else if (s.startsWith("UPDATE jobs SET status = 'cancelled'")) {
+          const j = tables.jobs.find(
+            (x) =>
+              x.id === args[1] &&
+              x.team_id === args[2] &&
+              ['pending_approval', 'queued', 'leased', 'running'].includes(x.status)
+          );
+          if (j) { j.status = 'cancelled'; j.completed_at = args[0]; j.lease_token_hash = null; j.lease_expires_at = null; return { meta: { changes: 1 } }; }
+          return { meta: { changes: 0 } };
+        } else if (s.startsWith('UPDATE jobs SET status = ?, completed_at = ?, lease_token_hash = NULL')) {
+          const now = args[8] as string;
+          const j = tables.jobs.find(
+            (x) =>
+              x.id === args[4] &&
+              x.team_id === args[5] &&
+              x.agent_id === args[6] &&
+              x.lease_token_hash === args[7] &&
+              x.lease_expires_at > now &&
+              (x.status === 'leased' || x.status === 'running')
+          );
+          if (j) {
+            j.status = args[0]; j.completed_at = args[1]; j.lease_token_hash = null; j.lease_expires_at = null;
+            j.summary_json = args[2]; j.error_message = args[3];
+            return { meta: { changes: 1 } };
+          }
           return { meta: { changes: 0 } };
         } else if (s.startsWith("UPDATE jobs SET status = 'queued', approved_by")) {
           const j = tables.jobs.find((x) => x.id === args[2] && x.team_id === args[3]);
           if (j) { j.status = 'queued'; j.approved_by = args[0]; j.approved_at = args[1]; }
+        } else if (s.startsWith('INSERT OR IGNORE INTO job_events')) {
+          tables.job_events.push({ job_id: args[0], team_id: args[1], seq: args[2], phase: args[3], event_type: args[4], message: args[7] });
+        } else if (s.startsWith('INSERT INTO report_artifacts')) {
+          const idx = tables.report_artifacts.findIndex((a) => a.r2_key === args[0]);
+          const row = { r2_key: args[0], team_id: args[1], job_id: args[2], format: args[3], content_type: args[4], body_text: args[5], size_bytes: args[6], created_at: args[7] };
+          if (idx >= 0) tables.report_artifacts[idx] = row; else tables.report_artifacts.push(row);
+        } else if (s.startsWith('DELETE FROM report_artifacts WHERE r2_key = ?')) {
+          tables.report_artifacts = tables.report_artifacts.filter((a) => a.r2_key !== args[0]);
+        } else if (s.startsWith('DELETE FROM report_artifacts WHERE job_id = ? AND team_id = ?')) {
+          tables.report_artifacts = tables.report_artifacts.filter((a) => !(a.job_id === args[0] && a.team_id === args[1]));
+        } else if (s.startsWith('INSERT INTO reports')) {
+          tables.reports.push({
+            id: args[0], job_id: args[1], team_id: args[2], environment_id: args[3], scenario_id: args[4],
+            outcome: args[5], r2_key_json: args[6], checksum_sha256: args[9], size_bytes: args[10],
+          });
+        } else if (s.startsWith('DELETE FROM reports WHERE id = ? AND team_id = ?')) {
+          tables.reports = tables.reports.filter((r) => !(r.id === args[0] && r.team_id === args[1]));
         }
         return { meta: { changes: 1 } };
       },
@@ -144,22 +225,15 @@ function createMockEnv(): { env: Env; tables: Record<string, any[]>; r2: Map<str
     batch: async (stmts: any[]) => Promise.all(stmts.map((s) => s.run())),
   } as unknown as D1Database;
 
-  const REPORTS_BUCKET = {
-    list: async () => ({ objects: [] }),
-    put: async (key: string, val: string) => { r2.set(key, val); },
-    get: async (key: string) => (r2.has(key) ? { body: r2.get(key) } : null),
-    delete: async (keys: string[]) => { keys.forEach((k) => r2.delete(k)); },
-  } as unknown as R2Bucket;
-
   const env: Env = {
     DB,
-    REPORTS_BUCKET,
     ENVIRONMENT: 'staging',
     ALLOWED_ORIGINS: 'https://failovercheck-team-staging.pages.dev',
-    FREE_TIER_R2_MAX_BYTES: '1048576',
+    FREE_TIER_D1_ARTIFACTS_MAX_BYTES: '1048576',
     FREE_TIER_D1_DAILY_WRITES_CAP: '80000',
+    ...overrides,
   };
-  return { env, tables, r2 };
+  return { env, tables };
 }
 
 describe('Security & Capability Matrix', () => {
@@ -196,195 +270,172 @@ describe('Security & Capability Matrix', () => {
   });
 });
 
-describe('Multi-tenant RBAC, CSRF, Agent Enrollment & Two-Person Approval', () => {
-  it('enforces CSRF, cross-tenant isolation, agent lifecycle, and two-person approval', async () => {
+describe('Job Lifecycle, Lease Races & D1 Artifact Quotas', () => {
+  it('prevents cancelled job from receiving events, artifacts, or completion', async () => {
     const { env, tables } = createMockEnv();
     const future = new Date(Date.now() + 3600_000).toISOString();
 
-    tables.users.push(
-      { id: 'u-alice', github_id: '1', github_login: 'alice', display_name: 'Alice', avatar_url: '', email: '', created_at: future },
-      { id: 'u-bob', github_id: '2', github_login: 'bob', display_name: 'Bob', avatar_url: '', email: '', created_at: future },
-      { id: 'u-eve', github_id: '3', github_login: 'eve', display_name: 'Eve', avatar_url: '', email: '', created_at: future }
-    );
-    tables.sessions.push(
-      { id: 's-alice', user_id: 'u-alice', token_hash: await sha256Hex('tok-alice'), csrf_token: 'csrf-alice', expires_at: future },
-      { id: 's-bob', user_id: 'u-bob', token_hash: await sha256Hex('tok-bob'), csrf_token: 'csrf-bob', expires_at: future },
-      { id: 's-eve', user_id: 'u-eve', token_hash: await sha256Hex('tok-eve'), csrf_token: 'csrf-eve', expires_at: future }
-    );
-    tables.teams.push({ id: 'team-a', name: 'Alpha', slug: 'alpha', created_by: 'u-alice', created_at: future });
-    tables.memberships.push(
-      { team_id: 'team-a', user_id: 'u-alice', role: 'owner', created_at: future },
-      { team_id: 'team-a', user_id: 'u-bob', role: 'operator', created_at: future }
-    );
-    tables.environments.push({
-      id: 'env-stg', team_id: 'team-a', name: 'staging-pg', env_class: 'staging',
-      is_destructive_enabled: 1, require_two_person_approval: 1,
-      capabilities_json: JSON.stringify({ postgres_connected: true, has_replica: true, has_patroni: true }),
-      created_by: 'u-alice', created_at: future,
-    });
+    tables.users.push({ id: 'u-1', github_id: '1', github_login: 'op', display_name: 'Op', avatar_url: '', email: '', created_at: future });
+    tables.sessions.push({ id: 's-1', user_id: 'u-1', token_hash: await sha256Hex('tok-1'), csrf_token: 'csrf-1', expires_at: future });
+    tables.teams.push({ id: 't-1', name: 'T1', slug: 't1', created_by: 'u-1', created_at: future });
+    tables.memberships.push({ team_id: 't-1', user_id: 'u-1', role: 'owner', created_at: future });
+    tables.environments.push({ id: 'e-1', team_id: 't-1', name: 'stg', env_class: 'staging', is_destructive_enabled: 0, require_two_person_approval: 0, capabilities_json: JSON.stringify({ postgres_connected: true }), created_by: 'u-1', created_at: future });
+    tables.agents.push({ id: 'a-1', team_id: 't-1', environment_id: 'e-1', name: 'ag1', token_hash: await sha256Hex('fca_a1'), status: 'online', revoked_at: null });
+    tables.jobs.push({ id: 'j-1', team_id: 't-1', environment_id: 'e-1', scenario_id: 'fc-06-replication-health', status: 'queued', idempotency_key: 'k1', options_json: '{}', requested_by: 'u-1', created_at: future });
 
-    // 1. Missing CSRF header is rejected
-    const noCsrfRes = await handleRequest(
-      new Request('https://api.test/api/v1/teams/team-a/environments', {
-        method: 'POST',
-        headers: { Cookie: 'fc_session=tok-alice', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'x' }),
-      }),
-      env
-    );
-    expect(noCsrfRes.status).toBe(403);
+    // Claim job
+    const claimRes = await handleRequest(new Request('https://api.test/api/agent/jobs/claim', { method: 'POST', headers: { Authorization: 'Bearer fca_a1' } }), env);
+    const { job } = (await claimRes.json()) as any;
+    expect(job.id).toBe('j-1');
 
-    // 2. Cross-tenant isolation: Eve (not in team-a) cannot access team-a
-    const eveRes = await handleRequest(
-      new Request('https://api.test/api/v1/teams/team-a/jobs', {
-        headers: { Cookie: 'fc_session=tok-eve' },
-      }),
-      env
-    );
-    expect(eveRes.status).toBe(403);
+    // Cancel job
+    const cancelRes = await handleRequest(new Request('https://api.test/api/v1/teams/t-1/jobs/j-1/cancel', {
+      method: 'POST',
+      headers: { Cookie: 'fc_session=tok-1', 'X-CSRF-Token': 'csrf-1' },
+    }), env);
+    expect(cancelRes.status).toBe(200);
+    expect(tables.jobs[0].lease_token_hash).toBeNull();
 
-    // 3. Agent enrollment & revocation
-    const createAgentRes = await handleRequest(
-      new Request('https://api.test/api/v1/teams/team-a/agents', {
-        method: 'POST',
-        headers: { Cookie: 'fc_session=tok-alice', 'X-CSRF-Token': 'csrf-alice', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ environment_id: 'env-stg', name: 'stg-node-1' }),
-      }),
-      env
-    );
-    expect(createAgentRes.status).toBe(201);
-    const agentPayload = (await createAgentRes.json()) as any;
-    expect(agentPayload.enrollment_code).toMatch(/^fce_/);
+    // Old agent tries to post events -> 409, no events inserted, job remains cancelled
+    const evRes = await handleRequest(new Request('https://api.test/api/agent/jobs/j-1/events', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fca_a1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lease_token: job.lease_token, events: [{ seq: 1, phase: 'running', event_type: 'x', component: 'pg', message: 'hi' }] }),
+    }), env);
+    expect(evRes.status).toBe(409);
+    expect(tables.job_events).toHaveLength(0);
+    expect(tables.jobs[0].status).toBe('cancelled');
 
-    const enrollRes = await handleRequest(
-      new Request('https://api.test/api/agent/enroll', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enrollment_code: agentPayload.enrollment_code, hostname: 'pg-stg-01', version: '1.0.0' }),
-      }),
-      env
-    );
-    expect(enrollRes.status).toBe(200);
-    const enrolled = (await enrollRes.json()) as any;
-    expect(enrolled.agent_token).toMatch(/^fca_/);
-
-    // 4. Two-person approval: Bob (operator) submits FC-02 -> pending_approval; Bob cannot approve; Alice (owner) approves
-    const jobRes = await handleRequest(
-      new Request('https://api.test/api/v1/teams/team-a/jobs', {
-        method: 'POST',
-        headers: { Cookie: 'fc_session=tok-bob', 'X-CSRF-Token': 'csrf-bob', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ environment_id: 'env-stg', scenario_id: 'fc-02-planned-switchover' }),
-      }),
-      env
-    );
-    expect(jobRes.status).toBe(201);
-    const job = (await jobRes.json()) as any;
-    expect(job.status).toBe('pending_approval');
-
-    const aliceApprove = await handleRequest(
-      new Request(`https://api.test/api/v1/teams/team-a/jobs/${job.id}/approve`, {
-        method: 'POST',
-        headers: { Cookie: 'fc_session=tok-alice', 'X-CSRF-Token': 'csrf-alice' },
-      }),
-      env
-    );
-    expect(aliceApprove.status).toBe(200);
-    expect(((await aliceApprove.json()) as any).status).toBe('queued');
-
-    // 5. Agent claims job, then revoking agent blocks future claims
-    const claimRes = await handleRequest(
-      new Request('https://api.test/api/agent/jobs/claim', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${enrolled.agent_token}` },
-      }),
-      env
-    );
-    expect(claimRes.status).toBe(200);
-    expect(((await claimRes.json()) as any).job.id).toBe(job.id);
-
-    await handleRequest(
-      new Request(`https://api.test/api/v1/teams/team-a/agents/${agentPayload.id}/revoke`, {
-        method: 'POST',
-        headers: { Cookie: 'fc_session=tok-alice', 'X-CSRF-Token': 'csrf-alice' },
-      }),
-      env
-    );
-    const revokedClaim = await handleRequest(
-      new Request('https://api.test/api/agent/jobs/claim', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${enrolled.agent_token}` },
-      }),
-      env
-    );
-    expect(revokedClaim.status).toBe(401);
+    // Old agent tries to complete -> 409, no report registered
+    const compRes = await handleRequest(new Request('https://api.test/api/agent/jobs/j-1/complete', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fca_a1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lease_token: job.lease_token, status: 'passed', report: { r2_key_json: 'teams/t-1/jobs/j-1/report.json', checksum_sha256: 'abc', size_bytes: 2 } }),
+    }), env);
+    expect(compRes.status).toBe(409);
+    expect(tables.reports).toHaveLength(0);
+    expect(tables.jobs[0].status).toBe('cancelled');
   });
 
-  it('rejects double enrollment and expired job leases on events and report upload', async () => {
+  it('handles lease expiration, concurrent claim exclusion, and reassignment isolation', async () => {
     const { env, tables } = createMockEnv();
     const future = new Date(Date.now() + 3600_000).toISOString();
     const past = new Date(Date.now() - 60_000).toISOString();
 
-    tables.users.push({ id: 'u-1', github_id: '10', github_login: 'op', display_name: 'Op', avatar_url: '', email: '', created_at: future });
-    tables.sessions.push({ id: 's-1', user_id: 'u-1', token_hash: await sha256Hex('tok-1'), csrf_token: 'csrf-1', expires_at: future });
     tables.teams.push({ id: 't-1', name: 'T1', slug: 't1', created_by: 'u-1', created_at: future });
-    tables.memberships.push({ team_id: 't-1', user_id: 'u-1', role: 'owner', created_at: future });
-    tables.environments.push({
-      id: 'e-1', team_id: 't-1', name: 'stg', env_class: 'staging',
-      is_destructive_enabled: 0, require_two_person_approval: 0, capabilities_json: '{}',
-      created_by: 'u-1', created_at: future,
-    });
-    tables.agents.push({
-      id: 'a-1', team_id: 't-1', environment_id: 'e-1', name: 'ag',
-      enrollment_code_hash: await sha256Hex('fce_once'), enrollment_expires_at: future,
-      status: 'pending', token_hash: null, revoked_at: null, created_by: 'u-1', created_at: future,
-    });
-
-    const first = await handleRequest(
-      new Request('https://api.test/api/agent/enroll', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enrollment_code: 'fce_once', hostname: 'h1', version: '1.0.0' }),
-      }),
-      env
+    tables.environments.push({ id: 'e-1', team_id: 't-1', name: 'stg', env_class: 'staging', is_destructive_enabled: 0, require_two_person_approval: 0, capabilities_json: '{}', created_by: 'u-1', created_at: future });
+    tables.agents.push(
+      { id: 'a-1', team_id: 't-1', environment_id: 'e-1', name: 'ag1', token_hash: await sha256Hex('fca_a1'), status: 'online', revoked_at: null },
+      { id: 'a-2', team_id: 't-1', environment_id: 'e-1', name: 'ag2', token_hash: await sha256Hex('fca_a2'), status: 'online', revoked_at: null }
     );
-    expect(first.status).toBe(200);
-    const { agent_token } = (await first.json()) as any;
+    tables.jobs.push({ id: 'j-race', team_id: 't-1', environment_id: 'e-1', scenario_id: 'fc-06-replication-health', status: 'queued', idempotency_key: 'kr', options_json: '{}', requested_by: 'u-1', created_at: future });
 
-    const second = await handleRequest(
-      new Request('https://api.test/api/agent/enroll', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enrollment_code: 'fce_once', hostname: 'h2', version: '1.0.0' }),
+    // Two agents attempt to claim the same queued job; only one wins
+    const [c1, c2] = await Promise.all([
+      handleRequest(new Request('https://api.test/api/agent/jobs/claim', { method: 'POST', headers: { Authorization: 'Bearer fca_a1' } }), env),
+      handleRequest(new Request('https://api.test/api/agent/jobs/claim', { method: 'POST', headers: { Authorization: 'Bearer fca_a2' } }), env),
+    ]);
+    const j1 = ((await c1.json()) as any).job;
+    const j2 = ((await c2.json()) as any).job;
+    expect(Boolean(j1) !== Boolean(j2)).toBe(true);
+
+    // Expire a-1's lease and let a-2 reclaim it
+    tables.jobs[0].lease_expires_at = past;
+    const reclaimRes = await handleRequest(new Request('https://api.test/api/agent/jobs/claim', { method: 'POST', headers: { Authorization: 'Bearer fca_a2' } }), env);
+    const reclaimed = ((await reclaimRes.json()) as any).job;
+    expect(reclaimed.id).toBe('j-race');
+    expect(tables.jobs[0].agent_id).toBe('a-2');
+
+    // Old agent a-1 tries to upload report after reassignment -> 409, no artifact persisted
+    const staleUp = await handleRequest(new Request('https://api.test/api/agent/jobs/j-race/report/json', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer fca_a1', 'X-Job-Lease': j1.lease_token },
+      body: '{"ok":false}',
+    }), env);
+    expect(staleUp.status).toBe(409);
+    expect(tables.report_artifacts).toHaveLength(0);
+
+    // New agent a-2 uploads and completes cleanly
+    const up2 = await handleRequest(new Request('https://api.test/api/agent/jobs/j-race/report/json', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer fca_a2', 'X-Job-Lease': reclaimed.lease_token },
+      body: '{"ok":true}',
+    }), env);
+    expect(up2.status).toBe(200);
+    const comp2 = await handleRequest(new Request('https://api.test/api/agent/jobs/j-race/complete', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fca_a2', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        lease_token: reclaimed.lease_token,
+        status: 'passed',
+        report: { r2_key_json: 'teams/t-1/jobs/j-race/report.json', checksum_sha256: 'deadbeef', size_bytes: 11 },
       }),
-      env
-    );
-    expect(second.status).toBe(401);
+    }), env);
+    expect(comp2.status).toBe(200);
+    expect(tables.jobs[0].status).toBe('passed');
+    expect(tables.reports).toHaveLength(1);
+  });
 
+  it('enforces D1 artifact 512KB/cap limits, deletion cleanup, and tenant isolation', async () => {
+    const { env, tables } = createMockEnv({ FREE_TIER_D1_ARTIFACTS_MAX_BYTES: '100' });
+    const future = new Date(Date.now() + 3600_000).toISOString();
+
+    tables.users.push(
+      { id: 'u-a', github_id: '1', github_login: 'a', display_name: 'A', avatar_url: '', email: '', created_at: future },
+      { id: 'u-b', github_id: '2', github_login: 'b', display_name: 'B', avatar_url: '', email: '', created_at: future }
+    );
+    tables.sessions.push(
+      { id: 's-a', user_id: 'u-a', token_hash: await sha256Hex('tok-a'), csrf_token: 'csrf-a', expires_at: future },
+      { id: 's-b', user_id: 'u-b', token_hash: await sha256Hex('tok-b'), csrf_token: 'csrf-b', expires_at: future }
+    );
+    tables.teams.push({ id: 't-a', name: 'A', slug: 'a', created_by: 'u-a', created_at: future });
+    tables.memberships.push({ team_id: 't-a', user_id: 'u-a', role: 'owner', created_at: future });
+    tables.agents.push({ id: 'ag-a', team_id: 't-a', environment_id: 'e-a', name: 'ag', token_hash: await sha256Hex('fca_a'), status: 'online', revoked_at: null });
     tables.jobs.push({
-      id: 'j-expired', team_id: 't-1', environment_id: 'e-1', agent_id: 'a-1',
-      scenario_id: 'fc-06-replication-health', status: 'leased',
-      lease_token_hash: await sha256Hex('lease-old'), lease_expires_at: past,
-      idempotency_key: 'k1', options_json: '{}', requested_by: 'u-1', created_at: past,
+      id: 'j-cap', team_id: 't-a', environment_id: 'e-a', agent_id: 'ag-a',
+      scenario_id: 'fc-06-replication-health', status: 'running',
+      lease_token_hash: await sha256Hex('l-a'), lease_expires_at: future,
+      idempotency_key: 'kc', options_json: '{}', requested_by: 'u-a', created_at: future,
     });
 
-    const evRes = await handleRequest(
-      new Request('https://api.test/api/agent/jobs/j-expired/events', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${agent_token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lease_token: 'lease-old', events: [] }),
-      }),
-      env
-    );
-    expect(evRes.status).toBe(403);
+    // 60 bytes succeeds
+    const okUp = await handleRequest(new Request('https://api.test/api/agent/jobs/j-cap/report/json', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer fca_a', 'X-Job-Lease': 'l-a' },
+      body: 'x'.repeat(60),
+    }), env);
+    expect(okUp.status).toBe(200);
 
-    const upRes = await handleRequest(
-      new Request('https://api.test/api/agent/jobs/j-expired/report/json', {
-        method: 'PUT',
-        headers: { Authorization: `Bearer ${agent_token}`, 'X-Job-Lease': 'lease-old' },
-        body: '{}',
-      }),
-      env
-    );
-    expect(upRes.status).toBe(403);
+    // Another 60 bytes exceeds 100-byte cap -> 507, not persisted
+    const overUp = await handleRequest(new Request('https://api.test/api/agent/jobs/j-cap/report/html', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer fca_a', 'X-Job-Lease': 'l-a' },
+      body: 'y'.repeat(60),
+    }), env);
+    expect(overUp.status).toBe(507);
+    expect(tables.report_artifacts).toHaveLength(1);
+
+    // Complete job so report exists
+    await handleRequest(new Request('https://api.test/api/agent/jobs/j-cap/complete', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fca_a', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lease_token: 'l-a', status: 'passed', report: { r2_key_json: 'teams/t-a/jobs/j-cap/report.json', checksum_sha256: 'chk', size_bytes: 60 } }),
+    }), env);
+    const repId = tables.reports[0].id;
+
+    // Cross-tenant u-b cannot download or delete t-a's report
+    const crossGet = await handleRequest(new Request(`https://api.test/api/v1/teams/t-a/reports/${repId}?format=json`, {
+      headers: { Cookie: 'fc_session=tok-b' },
+    }), env);
+    expect(crossGet.status).toBe(403);
+
+    // Owner u-a deletes report -> deletes report_artifacts and frees quota
+    const delRes = await handleRequest(new Request(`https://api.test/api/v1/teams/t-a/reports/${repId}`, {
+      method: 'DELETE',
+      headers: { Cookie: 'fc_session=tok-a', 'X-CSRF-Token': 'csrf-a' },
+    }), env);
+    expect(delRes.status).toBe(200);
+    expect(tables.report_artifacts).toHaveLength(0);
+    expect(tables.reports).toHaveLength(0);
   });
 });

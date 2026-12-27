@@ -356,7 +356,7 @@ export function EnvironmentsPage() {
         <section className="panel">
           <div className="panelhead">
             <h2>Report Comparison (Regression Check)</h2>
-            <span>R2 ARTIFACTS</span>
+            <span>D1 ARTIFACTS</span>
           </div>
           <div className="topo-wrap form-grid">
             <label className="form-field">
