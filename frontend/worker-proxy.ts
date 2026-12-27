@@ -1,5 +1,6 @@
 interface Env {
   ASSETS: Fetcher;
+  API_WORKER?: Fetcher;
   WORKER_API_URL?: string;
 }
 
@@ -23,6 +24,9 @@ export default {
       };
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         init.body = request.body;
+      }
+      if (env.API_WORKER) {
+        return env.API_WORKER.fetch(new Request(targetUrl, init));
       }
       return fetch(targetUrl, init);
     }
