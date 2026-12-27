@@ -308,7 +308,16 @@ func (o *Orchestrator) execute(ctx context.Context, run *models.TestRun, sc mode
 		return
 	}
 
-	wl := workload.NewRunner(pool, run.ID)
+	wl, err := workload.NewRunnerInSchema(pool, run.ID, "failovercheck_lab")
+	if err != nil {
+		o.failRun(run, "invalid_lab_schema", err)
+		return
+	}
+	defer func() {
+		cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = pool.Exec(cCtx, "DELETE FROM failovercheck_lab.fc_workload_ops WHERE run_id = $1", run.ID)
+	}()
 	wl.SetPhase(models.RunBaseline)
 	wlCtx, wlCancel := context.WithCancel(ctx)
 	wlDone := make(chan struct{})

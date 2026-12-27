@@ -96,6 +96,66 @@ export async function deleteJobArtifactsAndMeasure(
   return { removedBytes, deleted: true };
 }
 
+export async function reserveD1Writes(
+  env: Env,
+  teamId: string,
+  estimatedWrites: number,
+  workerRequests = 1
+): Promise<void> {
+  const { d1DailyWritesCap } = getFreeTierCaps(env);
+  const day = new Date().toISOString().slice(0, 10);
+  // +1 accounts for the reservation UPDATE write itself
+  const totalReserved = Math.max(0, estimatedWrites) + 1;
+
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO usage_counters (team_id, period_day, worker_requests, d1_writes, d1_artifact_bytes_stored)
+     VALUES (?, ?, 0, 0, 0)`
+  )
+    .bind(teamId, day)
+    .run();
+
+  const upd = await env.DB.prepare(
+    `UPDATE usage_counters
+     SET worker_requests = worker_requests + ?,
+         d1_writes = d1_writes + ?
+     WHERE team_id = ? AND period_day = ?
+       AND (SELECT COALESCE(SUM(d1_writes), 0) FROM usage_counters WHERE period_day = ?) + ? <= ?`
+  )
+    .bind(workerRequests, totalReserved, teamId, day, day, totalReserved, d1DailyWritesCap)
+    .run();
+
+  if (!upd.meta.changes) {
+    throw new HttpError(
+      429,
+      'free_tier_d1_write_cap_reached',
+      `Application daily D1 write safety cap reached (${d1DailyWritesCap} estimated writes)`
+    );
+  }
+}
+
+export async function reconcileD1Usage(
+  db: D1Database,
+  teamId: string,
+  delta: { d1WritesDelta?: number; d1ArtifactBytes?: number }
+): Promise<void> {
+  const day = new Date().toISOString().slice(0, 10);
+  const writesDelta = delta.d1WritesDelta ?? 0;
+  const bytesDelta = delta.d1ArtifactBytes ?? 0;
+  if (writesDelta === 0 && bytesDelta === 0) {
+    return;
+  }
+  await db
+    .prepare(
+      `INSERT INTO usage_counters (team_id, period_day, worker_requests, d1_writes, d1_artifact_bytes_stored)
+       VALUES (?, ?, 0, MAX(0, ?), MAX(0, ?))
+       ON CONFLICT (team_id, period_day) DO UPDATE SET
+         d1_writes = MAX(0, d1_writes + excluded.d1_writes),
+         d1_artifact_bytes_stored = MAX(0, d1_artifact_bytes_stored + excluded.d1_artifact_bytes_stored)`
+    )
+    .bind(teamId, day, writesDelta, bytesDelta)
+    .run();
+}
+
 export async function enforceD1DailyWriteCap(env: Env): Promise<void> {
   const { d1DailyWritesCap } = getFreeTierCaps(env);
   const day = new Date().toISOString().slice(0, 10);

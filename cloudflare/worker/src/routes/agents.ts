@@ -3,7 +3,7 @@ import { requireSession } from '../auth/session';
 import { requireTeamRole } from '../auth/rbac';
 import { randomToken, sha256Hex } from '../security/crypto';
 import { recordAudit } from './teams';
-import { enforceD1DailyWriteCap, recordUsage } from '../security/quotas';
+import { reserveD1Writes } from '../security/quotas';
 
 export async function handleAgentAdminRoutes(req: Request, env: Env, url: URL): Promise<Response | null> {
   const m = url.pathname.match(/^\/api\/v1\/teams\/([^/]+)\/agents(?:\/([^/]+))?(?:\/(.+))?$/);
@@ -28,7 +28,7 @@ export async function handleAgentAdminRoutes(req: Request, env: Env, url: URL): 
 
   if (req.method === 'POST' && !agentId) {
     await requireTeamRole(env.DB, sess.user.id, teamId, 'admin');
-    await enforceD1DailyWriteCap(env);
+    await reserveD1Writes(env, teamId, 2);
     const body = (await req.json()) as { environment_id?: string; name?: string };
     const envId = (body.environment_id || '').trim();
     const name = (body.name || '').trim();
@@ -60,7 +60,6 @@ export async function handleAgentAdminRoutes(req: Request, env: Env, url: URL): 
       environment_id: envId,
       name,
     });
-    await recordUsage(env.DB, teamId, { workerRequests: 1, d1Writes: 2 });
 
     return jsonResponse(
       {
@@ -77,7 +76,7 @@ export async function handleAgentAdminRoutes(req: Request, env: Env, url: URL): 
 
   if (agentId && req.method === 'POST' && sub === 'rotate-token') {
     await requireTeamRole(env.DB, sess.user.id, teamId, 'admin');
-    await enforceD1DailyWriteCap(env);
+    await reserveD1Writes(env, teamId, 2);
     const existing = await env.DB.prepare('SELECT id, revoked_at FROM agents WHERE id = ? AND team_id = ?')
       .bind(agentId, teamId)
       .first<{ id: string; revoked_at: string | null }>();
@@ -95,13 +94,12 @@ export async function handleAgentAdminRoutes(req: Request, env: Env, url: URL): 
       .run();
 
     await recordAudit(env.DB, teamId, sess.user.id, null, 'agent.token_rotated', 'agent', agentId, {});
-    await recordUsage(env.DB, teamId, { workerRequests: 1, d1Writes: 2 });
     return jsonResponse({ id: agentId, enrollment_code: enrollmentCode, enrollment_expires_at: expiresAt });
   }
 
   if (agentId && req.method === 'POST' && sub === 'revoke') {
     await requireTeamRole(env.DB, sess.user.id, teamId, 'admin');
-    await enforceD1DailyWriteCap(env);
+    await reserveD1Writes(env, teamId, 2);
     const now = new Date().toISOString();
     const res = await env.DB.prepare(
       "UPDATE agents SET status = 'revoked', revoked_at = ?, token_hash = NULL, enrollment_code_hash = NULL WHERE id = ? AND team_id = ?"
@@ -110,7 +108,6 @@ export async function handleAgentAdminRoutes(req: Request, env: Env, url: URL): 
       .run();
     if (!res.meta.changes) throw new HttpError(404, 'agent_not_found', 'Agent not found');
     await recordAudit(env.DB, teamId, sess.user.id, null, 'agent.revoked', 'agent', agentId, {});
-    await recordUsage(env.DB, teamId, { workerRequests: 1, d1Writes: 2 });
     return jsonResponse({ id: agentId, status: 'revoked', revoked_at: now });
   }
 

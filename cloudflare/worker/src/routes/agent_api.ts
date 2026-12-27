@@ -3,10 +3,11 @@ import { randomToken, sanitizeText, sha256Hex } from '../security/crypto';
 import {
   deleteJobArtifactsAndMeasure,
   enforceD1ArtifactStorageCap,
-  enforceD1DailyWriteCap,
   getFreeTierCaps,
   getTotalD1ArtifactBytes,
+  reconcileD1Usage,
   recordUsage,
+  reserveD1Writes,
 } from '../security/quotas';
 import { recordAudit } from './teams';
 
@@ -81,7 +82,6 @@ async function claimNextJob(env: Env, agent: AgentAuthRow, now: string) {
     return null;
   }
 
-  await recordUsage(env.DB, agent.team_id, { workerRequests: 1, d1Writes: 1 });
   return {
     id: job.id,
     team_id: job.team_id,
@@ -99,7 +99,6 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
 
   // 1. Atomic one-time enrollment exchange (enrollment_code -> long-lived agent token)
   if (req.method === 'POST' && path === '/api/agent/enroll') {
-    await enforceD1DailyWriteCap(env);
     const body = (await req.json()) as {
       enrollment_code?: string;
       hostname?: string;
@@ -131,6 +130,8 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
       throw new HttpError(410, 'enrollment_expired', 'Enrollment code has expired');
     }
 
+    await reserveD1Writes(env, agent.team_id, 2);
+
     const rawAgentToken = `fca_${randomToken(32)}`;
     const tokenHash = await sha256Hex(rawAgentToken);
     const now = new Date().toISOString();
@@ -153,6 +154,7 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
       .run();
 
     if (!upd.meta.changes) {
+      await reconcileD1Usage(env.DB, agent.team_id, { d1WritesDelta: -2 });
       throw new HttpError(409, 'enrollment_already_used', 'Enrollment code was already exchanged');
     }
 
@@ -160,7 +162,6 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
       hostname: sanitizeText(body.hostname || ''),
       version: sanitizeText(body.version || ''),
     });
-    await recordUsage(env.DB, agent.team_id, { workerRequests: 1, d1Writes: 2 });
 
     return jsonResponse({
       agent_id: agent.id,
@@ -175,7 +176,7 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
 
   // Combined poll endpoint (heartbeat + job claim in 1 request to halve Free-tier usage)
   if (req.method === 'POST' && path === '/api/agent/poll') {
-    await enforceD1DailyWriteCap(env);
+    await reserveD1Writes(env, agent.team_id, 3);
     const body = (await req.json().catch(() => ({}))) as {
       version?: string;
       hostname?: string;
@@ -198,14 +199,16 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
         'UPDATE environments SET capabilities_json = ?, last_discovered_at = ? WHERE id = ? AND team_id = ?'
       ).bind(capsJson, now, agent.environment_id, agent.team_id),
     ]);
-    await recordUsage(env.DB, agent.team_id, { workerRequests: 1, d1Writes: 2 });
     const job = await claimNextJob(env, agent, now);
+    if (!job) {
+      await reconcileD1Usage(env.DB, agent.team_id, { d1WritesDelta: -1 });
+    }
     return jsonResponse({ status: 'ok', server_time: now, job });
   }
 
   // 2. Heartbeat + capability report (kept for compatibility)
   if (req.method === 'POST' && path === '/api/agent/heartbeat') {
-    await enforceD1DailyWriteCap(env);
+    await reserveD1Writes(env, agent.team_id, 2);
     const body = (await req.json()) as {
       version?: string;
       hostname?: string;
@@ -231,13 +234,12 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
         agent.team_id
       ),
     ]);
-    await recordUsage(env.DB, agent.team_id, { workerRequests: 1, d1Writes: 2 });
     return jsonResponse({ status: 'ok', server_time: now });
   }
 
   // 3. Discovery topology snapshot (no DSNs or credentials allowed)
   if (req.method === 'POST' && path === '/api/agent/discovery') {
-    await enforceD1DailyWriteCap(env);
+    await reserveD1Writes(env, agent.team_id, 1);
     const body = (await req.json()) as {
       topology?: Record<string, unknown>;
       capabilities?: Partial<AgentCapabilities>;
@@ -262,26 +264,30 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
         agent.team_id
       )
       .run();
-    await recordUsage(env.DB, agent.team_id, { workerRequests: 1, d1Writes: 1 });
     return jsonResponse({ status: 'updated', last_discovered_at: now });
   }
 
   // 4. Claim next queued job (or reclaim expired lease) for this agent's environment
   if (req.method === 'POST' && path === '/api/agent/jobs/claim') {
-    await enforceD1DailyWriteCap(env);
+    await reserveD1Writes(env, agent.team_id, 1);
     const claimed = await claimNextJob(env, agent, now);
+    if (!claimed) {
+      await reconcileD1Usage(env.DB, agent.team_id, { d1WritesDelta: -1 });
+    }
     return jsonResponse({ job: claimed });
   }
 
   // 5. Append job progress events & renew lease atomically via conditional UPDATE
   const eventsMatch = path.match(/^\/api\/agent\/jobs\/([^/]+)\/events$/);
   if (eventsMatch && req.method === 'POST') {
-    await enforceD1DailyWriteCap(env);
     const jobId = eventsMatch[1];
     const body = (await req.json()) as {
       lease_token?: string;
       events?: Array<{ seq: number; phase: string; event_type: string; component: string; node_id?: string; message: string }>;
     };
+    const evs = (body.events || []).slice(0, 50);
+    await reserveD1Writes(env, agent.team_id, 1 + evs.length);
+
     const leaseHash = await sha256Hex(body.lease_token || '');
     const leaseExpires = new Date(Date.now() + 90_000).toISOString();
 
@@ -296,10 +302,10 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
       .run();
 
     if (!upd.meta.changes) {
+      await reconcileD1Usage(env.DB, agent.team_id, { d1WritesDelta: -(1 + evs.length) });
       throw new HttpError(409, 'invalid_job_lease', 'Job cancelled, reclaimed, or lease expired');
     }
 
-    const evs = (body.events || []).slice(0, 50);
     if (evs.length > 0) {
       const stmts = evs.map((ev) =>
         env.DB.prepare(
@@ -319,7 +325,6 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
       );
       await env.DB.batch(stmts);
     }
-    await recordUsage(env.DB, agent.team_id, { workerRequests: 1, d1Writes: 1 + evs.length });
     return jsonResponse({ status: 'ok', lease_expires_at: leaseExpires });
   }
 
@@ -327,7 +332,7 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
   const reportMatch = path.match(/^\/api\/agent\/jobs\/([^/]+)\/report\/(json|html|junit)$/);
   if (reportMatch && req.method === 'PUT') {
     const [, jobId, format] = reportMatch;
-    await enforceD1DailyWriteCap(env);
+    await reserveD1Writes(env, agent.team_id, 1);
     const leaseHeader = req.headers.get('X-Job-Lease') || '';
     const leaseHash = await sha256Hex(leaseHeader);
     const job = await env.DB.prepare(
@@ -340,6 +345,7 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
       .bind(jobId, agent.team_id, agent.id, leaseHash, now)
       .first<{ id: string; environment_id: string; scenario_id: string }>();
     if (!job) {
+      await reconcileD1Usage(env.DB, agent.team_id, { d1WritesDelta: -1 });
       throw new HttpError(409, 'invalid_job_lease', 'Invalid job, cancelled, or expired lease for report upload');
     }
 
@@ -347,16 +353,22 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
     const byteSize = new TextEncoder().encode(rawBody).byteLength;
     const maxArtifactBytes = 512 * 1024;
     if (byteSize > maxArtifactBytes) {
+      await reconcileD1Usage(env.DB, agent.team_id, { d1WritesDelta: -1 });
       throw new HttpError(413, 'report_too_large', `Report artifact exceeds ${maxArtifactBytes} byte D1 limit`);
     }
     const r2Key = `teams/${agent.team_id}/jobs/${jobId}/report.${format === 'junit' ? 'xml' : format}`;
     const existingArt = await env.DB.prepare(
-      'SELECT body_text, content_type, size_bytes FROM report_artifacts WHERE r2_key = ? AND team_id = ?'
+      'SELECT body_text, content_type, size_bytes, upload_token FROM report_artifacts WHERE r2_key = ? AND team_id = ?'
     )
       .bind(r2Key, agent.team_id)
-      .first<{ body_text: string; content_type: string; size_bytes: number }>();
+      .first<{ body_text: string; content_type: string; size_bytes: number; upload_token: string }>();
     const prevBytes = Number(existingArt?.size_bytes ?? 0);
-    await enforceD1ArtifactStorageCap(env, Math.max(0, byteSize - prevBytes));
+    try {
+      await enforceD1ArtifactStorageCap(env, Math.max(0, byteSize - prevBytes));
+    } catch (err) {
+      await reconcileD1Usage(env.DB, agent.team_id, { d1WritesDelta: -1 });
+      throw err;
+    }
 
     const contentType =
       format === 'json'
@@ -364,42 +376,44 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
         : format === 'html'
         ? 'text/html; charset=utf-8'
         : 'application/xml; charset=utf-8';
+    const uploadToken = crypto.randomUUID();
 
     await env.DB.prepare(
-      `INSERT INTO report_artifacts (r2_key, team_id, job_id, format, content_type, body_text, size_bytes, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (r2_key) DO UPDATE SET body_text = excluded.body_text, content_type = excluded.content_type, size_bytes = excluded.size_bytes`
+      `INSERT INTO report_artifacts (r2_key, team_id, job_id, format, content_type, body_text, size_bytes, upload_token, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (r2_key) DO UPDATE SET body_text = excluded.body_text, content_type = excluded.content_type, size_bytes = excluded.size_bytes, upload_token = excluded.upload_token`
     )
-      .bind(r2Key, agent.team_id, jobId, format, contentType, rawBody, byteSize, now)
+      .bind(r2Key, agent.team_id, jobId, format, contentType, rawBody, byteSize, uploadToken, now)
       .run();
 
     const rollbackUpload = async () => {
       if (existingArt) {
         await env.DB.prepare(
           `UPDATE report_artifacts
-           SET body_text = ?, content_type = ?, size_bytes = ?
-           WHERE r2_key = ? AND team_id = ? AND body_text = ? AND size_bytes = ?`
+           SET body_text = ?, content_type = ?, size_bytes = ?, upload_token = ?
+           WHERE r2_key = ? AND team_id = ? AND upload_token = ?`
         )
           .bind(
             existingArt.body_text,
             existingArt.content_type,
             existingArt.size_bytes,
+            existingArt.upload_token ?? '',
             r2Key,
             agent.team_id,
-            rawBody,
-            byteSize
+            uploadToken
           )
           .run();
       } else {
         await env.DB.prepare(
-          'DELETE FROM report_artifacts WHERE r2_key = ? AND team_id = ? AND body_text = ? AND size_bytes = ?'
+          'DELETE FROM report_artifacts WHERE r2_key = ? AND team_id = ? AND upload_token = ?'
         )
-          .bind(r2Key, agent.team_id, rawBody, byteSize)
+          .bind(r2Key, agent.team_id, uploadToken)
           .run();
       }
+      await reconcileD1Usage(env.DB, agent.team_id, { d1WritesDelta: 0 });
     };
 
-    // Post-insert concurrent cap check & lease check: restore previous artifact or remove only our failed insert
+    // Post-insert concurrent cap check & lease check: restore previous artifact or remove only our failed insert by upload_token
     const { d1ArtifactsMaxBytes } = getFreeTierCaps(env);
     const totalAfter = await getTotalD1ArtifactBytes(env.DB);
     if (totalAfter > d1ArtifactsMaxBytes) {
@@ -420,9 +434,7 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
       throw new HttpError(409, 'invalid_job_lease', 'Job lease expired or was cancelled during upload');
     }
 
-    await recordUsage(env.DB, agent.team_id, {
-      workerRequests: 1,
-      d1Writes: 1,
+    await reconcileD1Usage(env.DB, agent.team_id, {
       d1ArtifactBytes: byteSize - prevBytes,
     });
     return jsonResponse({ r2_key: r2Key, size_bytes: byteSize });
@@ -432,7 +444,7 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
   const completeMatch = path.match(/^\/api\/agent\/jobs\/([^/]+)\/complete$/);
   if (completeMatch && req.method === 'POST') {
     const jobId = completeMatch[1];
-    await enforceD1DailyWriteCap(env);
+    await reserveD1Writes(env, agent.team_id, 3);
     const body = (await req.json()) as {
       lease_token?: string;
       status: 'passed' | 'failed' | 'blocked' | 'not_supported' | 'cancelled' | 'timed_out';
@@ -568,7 +580,6 @@ export async function handleAgentProtocolRoutes(req: Request, env: Env, url: URL
       status: body.status,
       scenario_id: jobRow?.scenario_id || '',
     });
-    await recordUsage(env.DB, agent.team_id, { workerRequests: 1, d1Writes: 3 });
     return jsonResponse({ status: 'recorded', job_id: jobId });
   }
 

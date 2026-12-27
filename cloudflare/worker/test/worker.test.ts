@@ -87,7 +87,10 @@ function createMockEnv(overrides: Partial<Env> = {}): { env: Env; tables: Record
           return { results: [{ team_bytes: sum, report_count: jobs.size }] };
         }
         if (s.includes('SELECT COALESCE(SUM(d1_writes), 0) AS writes FROM usage_counters')) {
-          return { results: [{ writes: 0 }] };
+          const sum = tables.usage_counters
+            .filter((u) => u.period_day === args[0])
+            .reduce((acc, u) => acc + Number(u.d1_writes || 0), 0);
+          return { results: [{ writes: sum }] };
         }
         if (s.includes('FROM jobs WHERE team_id = ? AND idempotency_key = ?')) {
           return { results: tables.jobs.filter((j) => j.team_id === args[0] && j.idempotency_key === args[1]) };
@@ -131,8 +134,27 @@ function createMockEnv(overrides: Partial<Env> = {}): { env: Env; tables: Record
         const s = sql.replace(/\s+/g, ' ').trim();
         if (s.startsWith('INSERT INTO teams')) {
           tables.teams.push({ id: args[0], name: args[1], slug: args[2], created_by: args[3], created_at: args[4] });
+        } else if (s.startsWith('INSERT INTO memberships (team_id, user_id, role, created_at) SELECT')) {
+          const inv = tables.invitations.find((i) => i.id === args[4] && i.acceptance_token === args[5]);
+          if (inv) {
+            const exists = tables.memberships.some((m) => m.team_id === args[0] && m.user_id === args[1]);
+            if (!exists) {
+              tables.memberships.push({ team_id: args[0], user_id: args[1], role: args[2], created_at: args[3] });
+              return { meta: { changes: 1 } };
+            }
+          }
+          return { meta: { changes: 0 } };
         } else if (s.startsWith('INSERT INTO memberships')) {
           tables.memberships.push({ team_id: args[0], user_id: args[1], role: args[2], created_at: args[3] });
+        } else if (s.startsWith('INSERT INTO audit_logs (team_id, actor_user_id, actor_agent_id, action, target_type, target_id, metadata_json, created_at) SELECT')) {
+          const inv = tables.invitations.find((i) => i.id === args[8] && i.acceptance_token === args[9]);
+          if (inv) {
+            tables.audit_logs.push({ team_id: args[0], actor_user_id: args[1], action: args[3], target_type: args[4], target_id: args[5] });
+            return { meta: { changes: 1 } };
+          }
+          return { meta: { changes: 0 } };
+        } else if (s.startsWith('INSERT INTO audit_logs')) {
+          tables.audit_logs.push({ team_id: args[0], actor_user_id: args[1], action: args[3], target_type: args[4], target_id: args[5] });
         } else if (s.startsWith('INSERT INTO environments')) {
           tables.environments.push({
             id: args[0], team_id: args[1], name: args[2], env_class: args[3],
@@ -207,16 +229,15 @@ function createMockEnv(overrides: Partial<Env> = {}): { env: Env; tables: Record
             return { meta: { changes: 1 } };
           }
           return { meta: { changes: 0 } };
-        } else if (s.startsWith('UPDATE invitations SET accepted_by = NULL, accepted_at = NULL')) {
-          const inv = tables.invitations.find((i) => i.id === args[0] && i.accepted_by === args[1] && i.accepted_at === args[2]);
-          if (inv) { inv.accepted_by = null; inv.accepted_at = null; return { meta: { changes: 1 } }; }
-          return { meta: { changes: 0 } };
-        } else if (s.startsWith('UPDATE invitations SET accepted_by = ?, accepted_at = ?')) {
-          const now = args[3] as string;
+        } else if (s.startsWith('UPDATE invitations SET accepted_by = ?, accepted_at = ?, acceptance_token = ?')) {
+          const now = args[4] as string;
           const inv = tables.invitations.find(
-            (i) => i.id === args[2] && !i.accepted_at && !i.revoked_at && i.expires_at > now
+            (i) => i.id === args[3] && !i.accepted_at && !i.revoked_at && i.expires_at > now
           );
-          if (inv) { inv.accepted_by = args[0]; inv.accepted_at = args[1]; return { meta: { changes: 1 } }; }
+          if (inv) {
+            inv.accepted_by = args[0]; inv.accepted_at = args[1]; inv.acceptance_token = args[2];
+            return { meta: { changes: 1 } };
+          }
           return { meta: { changes: 0 } };
         } else if (s.startsWith("UPDATE jobs SET status = 'queued', approved_by")) {
           const j = tables.jobs.find(
@@ -224,6 +245,42 @@ function createMockEnv(overrides: Partial<Env> = {}): { env: Env; tables: Record
           );
           if (j) { j.status = 'queued'; j.approved_by = args[0]; j.approved_at = args[1]; return { meta: { changes: 1 } }; }
           return { meta: { changes: 0 } };
+        } else if (s.startsWith('INSERT OR IGNORE INTO usage_counters')) {
+          const existing = tables.usage_counters.find((u) => u.team_id === args[0] && u.period_day === args[1]);
+          if (!existing) {
+            tables.usage_counters.push({
+              team_id: args[0], period_day: args[1],
+              worker_requests: 0, d1_writes: 0, d1_artifact_bytes_stored: 0,
+            });
+          }
+        } else if (s.startsWith('UPDATE usage_counters SET worker_requests = worker_requests + ?')) {
+          const day = args[4] as string;
+          const reserve = Number(args[5]);
+          const cap = Number(args[6]);
+          const totalToday = tables.usage_counters
+            .filter((u) => u.period_day === day)
+            .reduce((acc, u) => acc + Number(u.d1_writes || 0), 0);
+          if (totalToday + reserve > cap) {
+            return { meta: { changes: 0 } };
+          }
+          const row = tables.usage_counters.find((u) => u.team_id === args[2] && u.period_day === args[3]);
+          if (!row) return { meta: { changes: 0 } };
+          row.worker_requests += Number(args[0]);
+          row.d1_writes += Number(args[1]);
+          return { meta: { changes: 1 } };
+        } else if (s.startsWith('INSERT INTO usage_counters (team_id, period_day, worker_requests, d1_writes, d1_artifact_bytes_stored) VALUES (?, ?, 0,')) {
+          const existing = tables.usage_counters.find((u) => u.team_id === args[0] && u.period_day === args[1]);
+          if (existing) {
+            existing.d1_writes = Math.max(0, existing.d1_writes + Number(args[2]));
+            existing.d1_artifact_bytes_stored = Math.max(0, existing.d1_artifact_bytes_stored + Number(args[3]));
+          } else {
+            tables.usage_counters.push({
+              team_id: args[0], period_day: args[1],
+              worker_requests: 0,
+              d1_writes: Math.max(0, Number(args[2])),
+              d1_artifact_bytes_stored: Math.max(0, Number(args[3])),
+            });
+          }
         } else if (s.startsWith('INSERT INTO usage_counters')) {
           const existing = tables.usage_counters.find((u) => u.team_id === args[0] && u.period_day === args[1]);
           if (existing) {
@@ -241,21 +298,21 @@ function createMockEnv(overrides: Partial<Env> = {}): { env: Env; tables: Record
           tables.job_events.push({ job_id: args[0], team_id: args[1], seq: args[2], phase: args[3], event_type: args[4], message: args[7] });
         } else if (s.startsWith('INSERT INTO report_artifacts')) {
           const idx = tables.report_artifacts.findIndex((a) => a.r2_key === args[0]);
-          const row = { r2_key: args[0], team_id: args[1], job_id: args[2], format: args[3], content_type: args[4], body_text: args[5], size_bytes: args[6], created_at: args[7] };
+          const row = { r2_key: args[0], team_id: args[1], job_id: args[2], format: args[3], content_type: args[4], body_text: args[5], size_bytes: args[6], upload_token: args[7], created_at: args[8] };
           if (idx >= 0) tables.report_artifacts[idx] = row; else tables.report_artifacts.push(row);
-        } else if (s.startsWith('UPDATE report_artifacts SET body_text = ?, content_type = ?, size_bytes = ?')) {
+        } else if (s.startsWith('UPDATE report_artifacts SET body_text = ?, content_type = ?, size_bytes = ?, upload_token = ?')) {
           const art = tables.report_artifacts.find(
-            (a) => a.r2_key === args[3] && a.team_id === args[4] && a.body_text === args[5] && a.size_bytes === args[6]
+            (a) => a.r2_key === args[4] && a.team_id === args[5] && a.upload_token === args[6]
           );
           if (art) {
-            art.body_text = args[0]; art.content_type = args[1]; art.size_bytes = args[2];
+            art.body_text = args[0]; art.content_type = args[1]; art.size_bytes = args[2]; art.upload_token = args[3];
             return { meta: { changes: 1 } };
           }
           return { meta: { changes: 0 } };
-        } else if (s.startsWith('DELETE FROM report_artifacts WHERE r2_key = ? AND team_id = ? AND body_text = ? AND size_bytes = ?')) {
+        } else if (s.startsWith('DELETE FROM report_artifacts WHERE r2_key = ? AND team_id = ? AND upload_token = ?')) {
           const before = tables.report_artifacts.length;
           tables.report_artifacts = tables.report_artifacts.filter(
-            (a) => !(a.r2_key === args[0] && a.team_id === args[1] && a.body_text === args[2] && a.size_bytes === args[3])
+            (a) => !(a.r2_key === args[0] && a.team_id === args[1] && a.upload_token === args[2])
           );
           return { meta: { changes: before - tables.report_artifacts.length } };
         } else if (s.startsWith('DELETE FROM report_artifacts WHERE r2_key = ?')) {
@@ -767,5 +824,100 @@ describe('Job Lifecycle, Lease Races & D1 Artifact Quotas', () => {
     expect(dl.status).toBe(200);
     expect(await dl.text()).toBe('{"v":"good"}');
     expect(tables.usage_counters[0].d1_artifact_bytes_stored).toBe(12);
+  });
+
+  it('enforces atomic D1 write reservation under concurrency, upload_token isolation on identical content, and same-user invitation race', async () => {
+    const { env, tables } = createMockEnv({ FREE_TIER_D1_DAILY_WRITES_CAP: '10', FREE_TIER_D1_ARTIFACTS_MAX_BYTES: '500' });
+    const future = new Date(Date.now() + 3600_000).toISOString();
+    const today = new Date().toISOString().slice(0, 10);
+
+    tables.users.push(
+      { id: 'u-1', github_id: '1', github_login: 'op', display_name: 'Op', avatar_url: '', email: '', created_at: future },
+      { id: 'u-2', github_id: '2', github_login: 'u2', display_name: 'U2', avatar_url: '', email: '', created_at: future }
+    );
+    tables.sessions.push(
+      { id: 's-1', user_id: 'u-1', token_hash: await sha256Hex('tok-1'), csrf_token: 'csrf-1', expires_at: future },
+      { id: 's-2', user_id: 'u-2', token_hash: await sha256Hex('tok-2'), csrf_token: 'csrf-2', expires_at: future }
+    );
+    tables.teams.push({ id: 't-1', name: 'T1', slug: 't1', created_by: 'u-1', created_at: future });
+    tables.memberships.push({ team_id: 't-1', user_id: 'u-1', role: 'owner', created_at: future });
+    tables.environments.push({
+      id: 'e-1', team_id: 't-1', name: 'stg', env_class: 'staging',
+      is_destructive_enabled: 0, require_two_person_approval: 0, capabilities_json: '{"postgres_connected":true}', created_by: 'u-1', created_at: future,
+    });
+    tables.usage_counters.push({
+      team_id: 't-1', period_day: today, worker_requests: 0, d1_writes: 6, d1_artifact_bytes_stored: 0,
+    });
+
+    // 3 concurrent job creations reserving 3 writes each (2 + 1) when 6/10 used: only 1 can succeed (6+3=9 <= 10)
+    const [j1, j2, j3] = await Promise.all([
+      handleRequest(new Request('https://api.test/api/v1/teams/t-1/jobs', {
+        method: 'POST', headers: { Cookie: 'fc_session=tok-1', 'X-CSRF-Token': 'csrf-1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ environment_id: 'e-1', scenario_id: 'fc-06-replication-health', idempotency_key: 'k1' }),
+      }), env),
+      handleRequest(new Request('https://api.test/api/v1/teams/t-1/jobs', {
+        method: 'POST', headers: { Cookie: 'fc_session=tok-1', 'X-CSRF-Token': 'csrf-1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ environment_id: 'e-1', scenario_id: 'fc-06-replication-health', idempotency_key: 'k2' }),
+      }), env),
+      handleRequest(new Request('https://api.test/api/v1/teams/t-1/jobs', {
+        method: 'POST', headers: { Cookie: 'fc_session=tok-1', 'X-CSRF-Token': 'csrf-1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ environment_id: 'e-1', scenario_id: 'fc-06-replication-health', idempotency_key: 'k3' }),
+      }), env),
+    ]);
+    expect([j1.status, j2.status, j3.status].sort()).toEqual([201, 429, 429]);
+    expect(tables.usage_counters[0].d1_writes).toBe(9);
+
+    // Reset cap for remaining assertions
+    env.FREE_TIER_D1_DAILY_WRITES_CAP = '80000';
+
+    // Same user sends two concurrent invitation accept requests -> [200, 409], only 1 membership + 1 audit
+    tables.invitations.push({
+      id: 'inv-same', team_id: 't-1', token_hash: await sha256Hex('tok_same'), role: 'operator',
+      invited_email: '', created_by: 'u-1', expires_at: future, accepted_by: null, accepted_at: null, revoked_at: null, created_at: future,
+    });
+    const [su1, su2] = await Promise.all([
+      handleRequest(new Request('https://api.test/api/v1/invitations/accept', {
+        method: 'POST', headers: { Cookie: 'fc_session=tok-2', 'X-CSRF-Token': 'csrf-2', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 'tok_same' }),
+      }), env),
+      handleRequest(new Request('https://api.test/api/v1/invitations/accept', {
+        method: 'POST', headers: { Cookie: 'fc_session=tok-2', 'X-CSRF-Token': 'csrf-2', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 'tok_same' }),
+      }), env),
+    ]);
+    expect([su1.status, su2.status].sort()).toEqual([200, 409]);
+    expect(tables.memberships.filter((m) => m.user_id === 'u-2')).toHaveLength(1);
+    expect(tables.audit_logs.filter((a) => a.action === 'invitation.accepted')).toHaveLength(1);
+
+    // Two concurrent identical-content uploads where first loses lease mid-flight -> second upload is NOT deleted
+    tables.agents.push({ id: 'a-1', team_id: 't-1', environment_id: 'e-1', name: 'ag', token_hash: await sha256Hex('fca_1'), status: 'online', revoked_at: null });
+    tables.jobs.push({
+      id: 'j-ident', team_id: 't-1', environment_id: 'e-1', agent_id: 'a-1', scenario_id: 'fc-06-replication-health',
+      status: 'running', lease_token_hash: await sha256Hex('l1'), lease_expires_at: future,
+      idempotency_key: 'ki', options_json: '{}', requested_by: 'u-1', created_at: future,
+    });
+    const origPrepare = env.DB.prepare.bind(env.DB);
+    let postInsertSeen = false;
+    (env.DB as any).prepare = (sql: string) => {
+      if (!postInsertSeen && sql.includes('SELECT id FROM jobs')) {
+        postInsertSeen = true;
+        // Second upload with identical content overwrites with its own upload_token before first finishes
+        const idx = tables.report_artifacts.findIndex((a) => a.r2_key === 'teams/t-1/jobs/j-ident/report.json');
+        if (idx >= 0) {
+          tables.report_artifacts[idx].upload_token = 'winner-token';
+        }
+        // Expire first upload's lease so it triggers rollbackUpload()
+        tables.jobs[1].lease_expires_at = '2000-01-01T00:00:00Z';
+      }
+      return origPrepare(sql);
+    };
+    const staleIdent = await handleRequest(new Request('https://api.test/api/agent/jobs/j-ident/report/json', {
+      method: 'PUT', headers: { Authorization: 'Bearer fca_1', 'X-Job-Lease': 'l1' }, body: '{"same":true}',
+    }), env);
+    expect(staleIdent.status).toBe(409);
+    (env.DB as any).prepare = origPrepare;
+    // Failed upload with identical content did NOT delete or overwrite the winner's upload_token
+    expect(tables.report_artifacts).toHaveLength(1);
+    expect(tables.report_artifacts[0].upload_token).toBe('winner-token');
   });
 });

@@ -3,7 +3,7 @@ import { requireSession } from '../auth/session';
 import { requireTeamRole } from '../auth/rbac';
 import { evaluateScenarioSupport, SCENARIO_CATALOG } from '../jobs/scenarios';
 import { recordAudit } from './teams';
-import { enforceD1DailyWriteCap, recordUsage } from '../security/quotas';
+import { reserveD1Writes } from '../security/quotas';
 
 export async function handleEnvironmentRoutes(req: Request, env: Env, url: URL): Promise<Response | null> {
   const m = url.pathname.match(/^\/api\/v1\/teams\/([^/]+)\/environments(?:\/([^/]+))?(?:\/(.+))?$/);
@@ -24,7 +24,7 @@ export async function handleEnvironmentRoutes(req: Request, env: Env, url: URL):
 
   if (req.method === 'POST' && !envId) {
     await requireTeamRole(env.DB, sess.user.id, teamId, 'admin');
-    await enforceD1DailyWriteCap(env);
+    await reserveD1Writes(env, teamId, 2);
     const body = (await req.json()) as {
       name?: string;
       env_class?: 'staging' | 'dev' | 'production';
@@ -57,7 +57,6 @@ export async function handleEnvironmentRoutes(req: Request, env: Env, url: URL):
       env_class: envClass,
       is_destructive_enabled: Boolean(destructiveEnabled),
     });
-    await recordUsage(env.DB, teamId, { workerRequests: 1, d1Writes: 2 });
 
     return jsonResponse(
       {
@@ -75,7 +74,7 @@ export async function handleEnvironmentRoutes(req: Request, env: Env, url: URL):
 
   if (envId && req.method === 'PATCH' && !sub) {
     await requireTeamRole(env.DB, sess.user.id, teamId, 'admin');
-    await enforceD1DailyWriteCap(env);
+    await reserveD1Writes(env, teamId, 2);
     const existing = await env.DB.prepare(
       'SELECT id, env_class FROM environments WHERE id = ? AND team_id = ?'
     )
@@ -99,7 +98,6 @@ export async function handleEnvironmentRoutes(req: Request, env: Env, url: URL):
       is_destructive_enabled: Boolean(destructive),
       require_two_person_approval: Boolean(twoPerson),
     });
-    await recordUsage(env.DB, teamId, { workerRequests: 1, d1Writes: 2 });
     return jsonResponse({ id: envId, is_destructive_enabled: Boolean(destructive), require_two_person_approval: Boolean(twoPerson) });
   }
 
