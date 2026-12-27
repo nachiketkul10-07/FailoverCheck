@@ -642,11 +642,16 @@ func (o *Orchestrator) runPlannedSwitchover(ctx context.Context, run *models.Tes
 	}
 	wl.PauseWrites()
 
-	// Deterministically wait for every previously admitted in-flight SQL query to finish,
-	// then reset idle pool connections so HAProxy scur drains to 0.
+	// Deterministically wait for every previously admitted in-flight SQL query to finish;
+	// if any operation remains in flight when the drain deadline expires, abort safely
+	// without resetting the pool or triggering switchover.
 	drainWaitCtx, cancelDrainWait := context.WithTimeout(ctx, 3*time.Second)
-	_ = wl.WaitDrained(drainWaitCtx)
+	drainErr := wl.WaitDrained(drainWaitCtx)
 	cancelDrainWait()
+	if drainErr != nil || wl.InFlight() != 0 {
+		wl.ResumeWrites()
+		return st, fmt.Errorf("in-flight workload operations did not drain before switchover (in_flight=%d): %w", wl.InFlight(), drainErr)
+	}
 	if pool := o.mgr.Pool(); pool != nil {
 		pool.Reset()
 	}

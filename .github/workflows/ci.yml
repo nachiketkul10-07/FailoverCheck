@@ -132,7 +132,7 @@ jobs:
           run_scenario "fc-02-planned-switchover"
           run_scenario "fc-07-dcs-isolation"
           MEM_JSON=$(curl -sf http://127.0.0.1:18080/api/v1/status)
-          echo "$MEM_JSON" | python3 -c "import sys,json; m=json.load(sys.stdin)['memory']; print(f'Memory working_set={m[\"current_bytes\"]}B peak={m[\"peak_bytes\"]}B ({m.get(\"peak_status\")})'); assert m['current_bytes'] < 430*1024*1024, 'Exceeded 430MB target'"
+          echo "$MEM_JSON" | python3 -c "import sys,json; m=json.load(sys.stdin)['memory']; ps=m.get('peak_status'); pk=m.get('peak_bytes',0); cur=m.get('current_bytes',0); print(f'Memory working_set={cur}B peak={pk}B ({ps})'); assert ps in ('cgroup_v2_memory_peak','cgroup_v1_max_usage'), f'Unsupported peak_status={ps}'; assert 0 < pk <= 512*1024*1024, f'Invalid peak_bytes={pk}'; assert cur < 430*1024*1024, f'Exceeded 430MB target: {cur}'"
       - name: Cleanup container
         if: always()
         run: docker rm -f fc-ci || true

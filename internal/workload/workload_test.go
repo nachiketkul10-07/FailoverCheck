@@ -100,7 +100,15 @@ func TestRecoveryWindowConcurrentWorkers(t *testing.T) {
 func TestAtomicAdmissionPauseAndDeterministicDrain(t *testing.T) {
 	r := NewRunner(nil, "run-atomic-drain")
 
-	// Admit 4 operations deterministically using channels/barriers (no sleeps).
+	// Prove WaitDrained enters its waiting state before held operations release.
+	waitEntered := make(chan struct{}, 1)
+	r.onWaitEnter = func() {
+		select {
+		case waitEntered <- struct{}{}:
+		default:
+		}
+	}
+
 	const workers = 4
 	admitted := make(chan struct{}, workers)
 	releaseOps := make(chan struct{})
@@ -145,7 +153,6 @@ func TestAtomicAdmissionPauseAndDeterministicDrain(t *testing.T) {
 		t.Fatalf("expected 0 admissions after PauseWrites returned, got %d", got)
 	}
 
-	// WaitDrained must block until all 4 previously admitted operations release.
 	drainDone := make(chan error, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -153,11 +160,9 @@ func TestAtomicAdmissionPauseAndDeterministicDrain(t *testing.T) {
 		drainDone <- r.WaitDrained(ctx)
 	}()
 
-	select {
-	case err := <-drainDone:
-		t.Fatalf("WaitDrained returned prematurely before in-flight ops finished: %v", err)
-	default:
-	}
+	// Deterministically block until WaitDrained holds admitMu with inFlight > 0
+	// and is about to enter admitCond.Wait().
+	<-waitEntered
 
 	close(releaseOps)
 	wg.Wait()
@@ -167,5 +172,43 @@ func TestAtomicAdmissionPauseAndDeterministicDrain(t *testing.T) {
 	}
 	if r.InFlight() != 0 {
 		t.Fatalf("expected InFlight=0 after WaitDrained, got %d", r.InFlight())
+	}
+}
+
+func TestWaitDrainedCancellation(t *testing.T) {
+	r := NewRunner(nil, "run-drain-cancel")
+
+	waitEntered := make(chan struct{}, 1)
+	r.onWaitEnter = func() {
+		select {
+		case waitEntered <- struct{}{}:
+		default:
+		}
+	}
+
+	if !r.tryAdmit() {
+		t.Fatalf("expected tryAdmit to succeed")
+	}
+	r.PauseWrites()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	drainDone := make(chan error, 1)
+	go func() {
+		drainDone <- r.WaitDrained(ctx)
+	}()
+
+	<-waitEntered
+	cancel()
+
+	err := <-drainDone
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from WaitDrained, got %v", err)
+	}
+	if r.InFlight() != 1 {
+		t.Fatalf("expected held operation still in flight (1), got %d", r.InFlight())
+	}
+	r.releaseAdmit()
+	if r.InFlight() != 0 {
+		t.Fatalf("expected InFlight=0 after release, got %d", r.InFlight())
 	}
 }

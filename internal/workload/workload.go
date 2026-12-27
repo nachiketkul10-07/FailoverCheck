@@ -69,6 +69,7 @@ type Runner struct {
 	rtoMu           sync.Mutex
 	admitMu         sync.Mutex
 	admitCond       *sync.Cond
+	onWaitEnter     func()
 	ops             []OpRecord
 	seqGen          atomic.Int64
 	inFlight        int64
@@ -156,6 +157,9 @@ func (r *Runner) WaitDrained(ctx context.Context) error {
 	for r.inFlight > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if r.onWaitEnter != nil {
+			r.onWaitEnter()
 		}
 		r.admitCond.Wait()
 	}
