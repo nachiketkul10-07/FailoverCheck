@@ -115,9 +115,14 @@ jobs:
             assert len(chk) == 64, "missing sha256 checksum"
             rto_info = doc.get("rto") or {}
             rto_status = rto_info.get("rto_status")
+            read_status = rto_info.get("first_sql_read_status")
+            write_status = rto_info.get("first_sql_write_status")
             fread = rto_info.get("first_sql_read_ms", 0)
+            fwrite = rto_info.get("first_sql_write_ms", 0)
+            assert read_status == "measured" and fread > 0, f"{scen}: read_status={read_status} fread={fread}"
+            assert write_status == "measured" and fwrite > 0, f"{scen}: write_status={write_status} fwrite={fwrite}"
             assert rto_status == "measured", f"{scen}: rto_status={rto_status}"
-            assert rto > 0 and rto >= fread, f"{scen}: rto={rto}ms < first_sql_read_ms={fread}"
+            assert rto > 0 and rto == fwrite and rto >= fread, f"{scen}: rto={rto}ms fwrite={fwrite}ms fread={fread}ms"
             print(f"VERIFIED {scen}: 8/8 invariants, consistency=true, reader_25006=true, rto={rto}ms")
             ' "$SCEN" "/tmp/$RUN_ID.json"
             go run ./cmd/fc-verify "/tmp/$RUN_ID.json"
@@ -126,9 +131,8 @@ jobs:
           run_scenario "fc-01-primary-crash"
           run_scenario "fc-02-planned-switchover"
           run_scenario "fc-07-dcs-isolation"
-          CURR_BYTES=$(curl -sf http://127.0.0.1:18080/api/v1/status | python3 -c "import sys,json; print(json.load(sys.stdin)['memory']['current_bytes'])")
-          echo "Container working-set memory bytes: $CURR_BYTES"
-          python3 -c "assert int('$CURR_BYTES') < 430 * 1024 * 1024, 'Exceeded 430MB target'"
+          MEM_JSON=$(curl -sf http://127.0.0.1:18080/api/v1/status)
+          echo "$MEM_JSON" | python3 -c "import sys,json; m=json.load(sys.stdin)['memory']; print(f'Memory working_set={m[\"current_bytes\"]}B peak={m[\"peak_bytes\"]}B ({m.get(\"peak_status\")})'); assert m['current_bytes'] < 430*1024*1024, 'Exceeded 430MB target'"
       - name: Cleanup container
         if: always()
         run: docker rm -f fc-ci || true

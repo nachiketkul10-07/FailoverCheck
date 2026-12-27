@@ -67,10 +67,12 @@ type Runner struct {
 	runID           string
 	mu              sync.Mutex
 	rtoMu           sync.Mutex
+	admitMu         sync.Mutex
+	admitCond       *sync.Cond
 	ops             []OpRecord
 	seqGen          atomic.Int64
-	inFlight        atomic.Int64
-	paused          atomic.Bool
+	inFlight        int64
+	paused          bool
 	currentPhase    atomic.Value
 	faultAt         atomic.Pointer[time.Time]
 	recoveryStartAt *time.Time
@@ -83,6 +85,7 @@ func NewRunner(pool *pgxpool.Pool, runID string) *Runner {
 		pool:  pool,
 		runID: runID,
 	}
+	r.admitCond = sync.NewCond(&r.admitMu)
 	r.currentPhase.Store(models.RunBaseline)
 	return r
 }
@@ -91,16 +94,72 @@ func (r *Runner) SetPhase(phase models.RunState) {
 	r.currentPhase.Store(phase)
 }
 
+// PauseWrites atomically blocks any new workload operations from being admitted.
+// Once PauseWrites returns, no subsequent tryAdmit call can succeed until ResumeWrites.
 func (r *Runner) PauseWrites() {
-	r.paused.Store(true)
+	r.admitMu.Lock()
+	r.paused = true
+	r.admitMu.Unlock()
 }
 
 func (r *Runner) ResumeWrites() {
-	r.paused.Store(false)
+	r.admitMu.Lock()
+	r.paused = false
+	r.admitMu.Unlock()
 }
 
 func (r *Runner) InFlight() int64 {
-	return r.inFlight.Load()
+	r.admitMu.Lock()
+	n := r.inFlight
+	r.admitMu.Unlock()
+	return n
+}
+
+// tryAdmit atomically checks !paused and registers an in-flight operation.
+func (r *Runner) tryAdmit() bool {
+	r.admitMu.Lock()
+	if r.paused {
+		r.admitMu.Unlock()
+		return false
+	}
+	r.inFlight++
+	r.admitMu.Unlock()
+	return true
+}
+
+func (r *Runner) releaseAdmit() {
+	r.admitMu.Lock()
+	r.inFlight--
+	if r.inFlight <= 0 {
+		r.inFlight = 0
+		r.admitCond.Broadcast()
+	}
+	r.admitMu.Unlock()
+}
+
+// WaitDrained blocks until every previously admitted operation finishes or ctx is cancelled.
+func (r *Runner) WaitDrained(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			r.admitMu.Lock()
+			r.admitCond.Broadcast()
+			r.admitMu.Unlock()
+		case <-done:
+		}
+	}()
+	defer close(done)
+
+	r.admitMu.Lock()
+	defer r.admitMu.Unlock()
+	for r.inFlight > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		r.admitCond.Wait()
+	}
+	return nil
 }
 
 func (r *Runner) MarkFaultInjected(t time.Time) {
@@ -153,7 +212,7 @@ func (r *Runner) Run(ctx context.Context, concurrency int) {
 					return
 				default:
 				}
-				if !r.paused.Load() {
+				if r.tryAdmit() {
 					r.execOne(ctx, workerID)
 				}
 				select {
@@ -173,8 +232,7 @@ func hashPayload(p string) string {
 }
 
 func (r *Runner) execOne(ctx context.Context, workerID int) {
-	r.inFlight.Add(1)
-	defer r.inFlight.Add(-1)
+	defer r.releaseAdmit()
 	opID := uuid.NewString()
 	clientID := fmt.Sprintf("worker-%d", workerID)
 	seq := int(r.seqGen.Add(1))

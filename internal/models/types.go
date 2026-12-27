@@ -35,6 +35,7 @@ type MemoryMetrics struct {
 	LimitBytes    uint64  `json:"limit_bytes"`
 	CurrentBytes  uint64  `json:"current_bytes"`
 	PeakBytes     uint64  `json:"peak_bytes"`
+	PeakStatus    string  `json:"peak_status,omitempty"`
 	HeadroomBytes uint64  `json:"headroom_bytes"`
 	HeadroomMB    float64 `json:"headroom_mb"`
 	UsagePercent  float64 `json:"usage_percent"`
@@ -259,20 +260,24 @@ type ConsistencyCheckResult struct {
 }
 
 type RTOBreakdown struct {
-	FailureDetectedMs   int64   `json:"failure_detected_ms"`
-	ElectionMs          int64   `json:"election_ms"`
-	PromotionMs         int64   `json:"promotion_ms"`
-	HAProxyRecoveryMs   int64   `json:"haproxy_recovery_ms"`
-	FirstSQLReadMs      int64   `json:"first_sql_read_ms"`
-	FirstSQLReadStatus  string  `json:"first_sql_read_status,omitempty"`
-	FirstSQLWriteMs     int64   `json:"first_sql_write_ms"`
-	FirstSQLWriteStatus string  `json:"first_sql_write_status,omitempty"`
-	PoolRecoveryMs      int64   `json:"pool_recovery_ms"`
-	RejoinMs            int64   `json:"rejoin_ms"`
-	TotalRTOMs          int64   `json:"total_rto_ms"`
-	RTOStatus           string  `json:"rto_status"`
-	AvailabilityPct     float64 `json:"availability_pct"`
-	MeasurementWindow   string  `json:"measurement_window"`
+	FailureDetectedMs     int64   `json:"failure_detected_ms"`
+	ElectionMs            int64   `json:"election_ms"`
+	ElectionStatus        string  `json:"election_status,omitempty"`
+	PromotionMs           int64   `json:"promotion_ms"`
+	PromotionStatus       string  `json:"promotion_status,omitempty"`
+	HAProxyRecoveryMs     int64   `json:"haproxy_recovery_ms"`
+	HAProxyRecoveryStatus string  `json:"haproxy_recovery_status,omitempty"`
+	FirstSQLReadMs        int64   `json:"first_sql_read_ms"`
+	FirstSQLReadStatus    string  `json:"first_sql_read_status,omitempty"`
+	FirstSQLWriteMs       int64   `json:"first_sql_write_ms"`
+	FirstSQLWriteStatus   string  `json:"first_sql_write_status,omitempty"`
+	PoolRecoveryMs        int64   `json:"pool_recovery_ms"`
+	PoolRecoveryStatus    string  `json:"pool_recovery_status,omitempty"`
+	RejoinMs              int64   `json:"rejoin_ms"`
+	TotalRTOMs            int64   `json:"total_rto_ms"`
+	RTOStatus             string  `json:"rto_status"`
+	AvailabilityPct       float64 `json:"availability_pct"`
+	MeasurementWindow     string  `json:"measurement_window"`
 }
 
 type RPOAnalysis struct {

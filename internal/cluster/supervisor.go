@@ -40,7 +40,16 @@ func NewSupervisor(cfg config.Config) *Supervisor {
 func (s *Supervisor) ReadMemoryMetrics() models.MemoryMetrics {
 	limit, errLim := readUint64File("/sys/fs/cgroup/memory.max")
 	curr, errCur := readUint64File("/sys/fs/cgroup/memory.current")
-	peak, _ := readUint64File("/sys/fs/cgroup/memory.peak")
+	peak, errPeak := readUint64File("/sys/fs/cgroup/memory.peak")
+	peakStatus := "unavailable"
+	if errPeak == nil && peak > 0 {
+		peakStatus = "cgroup_v2_memory_peak"
+	} else if p1, errP1 := readUint64File("/sys/fs/cgroup/memory/memory.max_usage_in_bytes"); errP1 == nil && p1 > 0 {
+		peak = p1
+		peakStatus = "cgroup_v1_max_usage"
+	} else {
+		peak = 0
+	}
 	source := "cgroup-v2"
 
 	if errLim != nil || errCur != nil || limit == 0 {
@@ -65,6 +74,7 @@ func (s *Supervisor) ReadMemoryMetrics() models.MemoryMetrics {
 		LimitBytes:    limit,
 		CurrentBytes:  curr,
 		PeakBytes:     peak,
+		PeakStatus:    peakStatus,
 		HeadroomBytes: headroom,
 		HeadroomMB:    float64(headroom) / (1024.0 * 1024.0),
 		UsagePercent:  pct,

@@ -1,8 +1,10 @@
 package workload
 
 import (
+	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -93,4 +95,77 @@ func TestRecoveryWindowConcurrentWorkers(t *testing.T) {
 		t.Fatalf("expected no pre-recovery write recorded under concurrency, got %v", *r.firstAfterFault)
 	}
 	r.rtoMu.Unlock()
+}
+
+func TestAtomicAdmissionPauseAndDeterministicDrain(t *testing.T) {
+	r := NewRunner(nil, "run-atomic-drain")
+
+	// Admit 4 operations deterministically using channels/barriers (no sleeps).
+	const workers = 4
+	admitted := make(chan struct{}, workers)
+	releaseOps := make(chan struct{})
+	var postPauseAdmitted atomic.Int32
+
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if !r.tryAdmit() {
+				t.Errorf("expected initial tryAdmit to succeed")
+				return
+			}
+			defer r.releaseAdmit()
+			admitted <- struct{}{}
+			<-releaseOps
+		}()
+	}
+
+	for i := 0; i < workers; i++ {
+		<-admitted
+	}
+
+	// PauseWrites returns only after r.paused = true under admitMu.
+	r.PauseWrites()
+
+	// Any concurrent or subsequent tryAdmit calls MUST be rejected.
+	var lateWG sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		lateWG.Add(1)
+		go func() {
+			defer lateWG.Done()
+			if r.tryAdmit() {
+				postPauseAdmitted.Add(1)
+				r.releaseAdmit()
+			}
+		}()
+	}
+	lateWG.Wait()
+	if got := postPauseAdmitted.Load(); got != 0 {
+		t.Fatalf("expected 0 admissions after PauseWrites returned, got %d", got)
+	}
+
+	// WaitDrained must block until all 4 previously admitted operations release.
+	drainDone := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		drainDone <- r.WaitDrained(ctx)
+	}()
+
+	select {
+	case err := <-drainDone:
+		t.Fatalf("WaitDrained returned prematurely before in-flight ops finished: %v", err)
+	default:
+	}
+
+	close(releaseOps)
+	wg.Wait()
+
+	if err := <-drainDone; err != nil {
+		t.Fatalf("WaitDrained failed after all ops finished: %v", err)
+	}
+	if r.InFlight() != 0 {
+		t.Fatalf("expected InFlight=0 after WaitDrained, got %d", r.InFlight())
+	}
 }
