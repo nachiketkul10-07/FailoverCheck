@@ -125,13 +125,13 @@ jobs:
           cd ../../frontend
           npm ci
           npm run build
-          npx wrangler pages dev dist --port 8788 --binding WORKER_API_URL=http://127.0.0.1:8787 > /tmp/pages.log 2>&1 &
+          ../cloudflare/worker/node_modules/.bin/wrangler pages dev dist --port 8788 --binding WORKER_API_URL=http://127.0.0.1:8787 > /tmp/pages.log 2>&1 &
           PAGES_PID=$!
           for i in $(seq 1 30); do
             if curl -sf http://127.0.0.1:8788/ | grep -q "FailoverCheck"; then break; fi
             sleep 1
           done
-          curl -sf http://127.0.0.1:8788/api/v1/health | grep -q '"ready"'
+          curl -sf http://127.0.0.1:8788/api/v1/health | grep -q '"ready"' || { echo "=== /tmp/pages.log ==="; cat /tmp/pages.log; echo "=== /tmp/wrangler.log ==="; cat /tmp/wrangler.log; exit 1; }
           cd ../cloudflare/worker
 
           # Seed user + session + team + environment + agent enrollment via local D1
