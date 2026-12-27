@@ -19,7 +19,7 @@
         {
           "binding": "DB",
           "database_name": "failovercheck-staging",
-          "database_id": "REPLACE_WITH_STAGING_D1_ID",
+          "database_id": "8c05ce7d-1ca2-432d-b3af-5cfb27109fc1",
           "migrations_dir": "migrations"
         }
       ],
