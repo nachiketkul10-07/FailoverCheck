@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -77,6 +79,21 @@ func (s *RestrictedSystemdAdapter) runSystemctl(ctx context.Context, action stri
 	}
 	if err := ValidateUnitName(s.AllowedUnit); err != nil {
 		return err
+	}
+	if s.AllowedUnit == "patroni-a" || s.AllowedUnit == "patroni-b" {
+		svcDir := filepath.Join("/run/service", s.AllowedUnit)
+		if info, statErr := os.Stat(svcDir); statErr == nil && info.IsDir() {
+			flag := "-d"
+			if action == "start" {
+				flag = "-u"
+			}
+			cmd := exec.CommandContext(ctx, "s6-svc", flag, svcDir)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("s6-svc %s %s failed: %w (%s)", flag, svcDir, err, strings.TrimSpace(string(out)))
+			}
+			return nil
+		}
 	}
 	cmd := exec.CommandContext(ctx, "sudo", "-n", "systemctl", action, s.AllowedUnit)
 	out, err := cmd.CombinedOutput()

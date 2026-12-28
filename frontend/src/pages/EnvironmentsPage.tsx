@@ -302,10 +302,17 @@ export function EnvironmentsPage() {
     );
   }
 
+  const isAgentOnline = (a: { status: string; last_seen_at?: string | null }) =>
+    a.status === 'online' &&
+    Boolean(a.last_seen_at) &&
+    Date.now() - Date.parse(a.last_seen_at as string) < 120_000;
   const agents = agentsQuery.data?.agents || [];
   const jobs = jobsQuery.data?.jobs || [];
   const reports = reportsQuery.data?.reports || [];
-  const onlineAgents = agents.filter((a) => a.status === 'online').length;
+  const onlineAgents = agents.filter(isAgentOnline).length;
+  const activeEnvOnlineAgents = agents.filter(
+    (a) => a.environment_id === activeEnvId && isAgentOnline(a)
+  ).length;
   const completedJobs = jobs.filter((j) => ['passed', 'failed'].includes(j.status));
   const passedJobs = jobs.filter((j) => j.status === 'passed').length;
   const passRate = completedJobs.length > 0 ? ((passedJobs / completedJobs.length) * 100).toFixed(1) : '—';
@@ -462,7 +469,23 @@ export function EnvironmentsPage() {
                   </div>
                 </div>
               ) : (
-                <div className="table-scroll">
+                <>
+                  {activeEnvOnlineAgents === 0 && (
+                    <div className="topo-wrap" style={{ paddingBottom: 0 }}>
+                      <div className="notice">
+                        <div>
+                          <b>No active agent is currently polling for {activeEnv?.name}</b>
+                          <p>
+                            Queued jobs will wait until an online <code>fc-agent</code> connects. Start your agent or switch to Setup &amp; Agents.
+                          </p>
+                        </div>
+                        <button className="btn-secondary" onClick={() => setTab('setup')}>
+                          Setup &amp; Agents
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  <div className="table-scroll">
                   <table className="data-table">
                     <thead>
                       <tr>
@@ -512,7 +535,8 @@ export function EnvironmentsPage() {
                       })}
                     </tbody>
                   </table>
-                </div>
+                  </div>
+                </>
               )}
             </section>
 

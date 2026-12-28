@@ -72,7 +72,12 @@ export function DashboardPage({
 
   const envs = envsQ.data?.environments || [];
   const agents = agentsQ.data?.agents || [];
-  const onlineAgents = agents.filter((a) => a.status === 'online');
+  const onlineAgents = agents.filter(
+    (a) =>
+      a.status === 'online' &&
+      Boolean(a.last_seen_at) &&
+      Date.now() - Date.parse(a.last_seen_at as string) < 120_000,
+  );
   const activeEnv =
     envs.find((e) => e.id === onlineAgents[0]?.environment_id) || envs[0];
   const cloudJobs = jobsQ.data?.jobs || [];
