@@ -83,6 +83,15 @@ export const cloudClient = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  updateEnvironment: (
+    teamId: string,
+    envId: string,
+    payload: { is_destructive_enabled: boolean; require_two_person_approval: boolean }
+  ) =>
+    cloudReq<{ id: string; is_destructive_enabled: boolean; require_two_person_approval: boolean }>(
+      `/api/v1/teams/${teamId}/environments/${envId}`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
   getEnvScenarios: (teamId: string, envId: string) =>
     cloudReq<{ environment_id: string; scenarios: ScenarioCapability[] }>(
       `/api/v1/teams/${teamId}/environments/${envId}/scenarios`
