@@ -99,3 +99,27 @@ export interface ReportComparison {
     regression_detected: boolean;
   };
 }
+
+export interface CloudJobEvent {
+  seq: number;
+  phase: string;
+  event_type: string;
+  component: string;
+  node_id?: string;
+  message: string;
+  created_at: string;
+}
+
+export interface CloudJobDetail {
+  job: CloudJob;
+  events: CloudJobEvent[];
+  report: CloudReport | null;
+}
+
+export interface CloudUsageResponse {
+  caps: { d1ArtifactsMaxBytes: number; d1DailyWritesCap: number };
+  team_d1_artifact_bytes: number;
+  team_report_count: number;
+  artifact_store: string;
+  daily_counters?: Array<{ period_day: string; worker_requests: number; d1_writes: number }>;
+}
