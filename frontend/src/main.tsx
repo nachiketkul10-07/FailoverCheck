@@ -86,6 +86,20 @@ export function AppRoutes() {
           path="/system"
           element={<SystemStatusPage status={statusQ.data} isError={statusQ.isError} />}
         />
+        <Route
+          path="/status"
+          element={<SystemStatusPage status={statusQ.data} isError={statusQ.isError} />}
+        />
+        <Route
+          path="*"
+          element={
+            <LandingPage
+              status={statusQ.data}
+              isError={statusQ.isError}
+              isLoading={statusQ.isLoading}
+            />
+          }
+        />
       </Routes>
     </Shell>
   );
