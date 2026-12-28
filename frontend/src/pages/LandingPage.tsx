@@ -55,7 +55,7 @@ export function LandingPage({
         <div className="hero-status-bar">
           <span className={`badge-pill ${isError ? 'red' : status?.ready ? 'green' : 'amber'}`}>
             {isError
-              ? 'Backend waking or offline (Render Free cold start ~60s)'
+              ? 'Public Lab waking or offline (~60s cold start) · Cloud Control Plane online'
               : isLoading
               ? 'Checking backend readiness...'
               : status?.ready
@@ -113,11 +113,10 @@ export function LandingPage({
           <div className="checkrow">
             <span>
               <Activity size={14} style={{ marginRight: 8, verticalAlign: 'middle' }} />
-              <strong>Render Free cold starts &amp; ephemeral boot</strong>
+              <strong>Public Lab ephemeral boot</strong>
             </span>
             <small>
-              Backend sleeps after 15 min idle (~60s wake-up) and rebuilds a fresh cluster on restart;
-              save reports locally in IndexedDB or download them.
+              Public Lab sleeps after 15 min idle (~60s wake-up); Team Cloud workspaces stay online on Cloudflare.
             </small>
           </div>
           <div className="checkrow">

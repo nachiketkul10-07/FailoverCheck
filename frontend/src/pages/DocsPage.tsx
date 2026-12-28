@@ -4,7 +4,7 @@ import { motion } from 'framer-motion';
 const SECTIONS = [
   {
     title: 'Architecture & Single-Host Boundary',
-    body: 'FailoverCheck runs two independent PostgreSQL 15 processes (pg-a on :5432, pg-b on :5433), two Patroni 3.0.2 agents (:8008, :8009), one etcd v3.5.17 DCS (:2379), HAProxy (:6432), Toxiproxy (:15432), and the Go API inside a single 512 MB Render Free Docker container supervised by s6. Because all processes share one container and one etcd member, this laboratory proves real process failover and WAL replication—not multi-AZ or VM disaster recovery.',
+    body: 'FailoverCheck runs two independent PostgreSQL processes (pg-a on :5432, pg-b on :5433), two Patroni agents (:8008, :8009), one etcd DCS (:2379), HAProxy (:6432), Toxiproxy (:15432), and the Go API inside a single 512 MB Docker container supervised by s6. Because all processes share one container and one etcd member, this laboratory proves real process failover and WAL replication—not multi-AZ or VM disaster recovery.',
   },
   {
     title: 'Unexpected Primary Failure & Patroni Promotion (FC-01)',

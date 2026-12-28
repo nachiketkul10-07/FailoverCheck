@@ -238,6 +238,32 @@ export function EnvironmentsPage() {
     onError: (e: Error) => toast.error(e.message),
   });
 
+  const revokeAgentMut = useMutation({
+    mutationFn: (agentId: string) => cloudClient.revokeAgent(teamId, agentId),
+    onSuccess: () => {
+      toast.success('Agent revoked immediately');
+      void qc.invalidateQueries({ queryKey: ['cloud-agents', teamId] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const switchAgentMut = useMutation({
+    mutationFn: async (oldAgent: { id: string; environment_id: string; name: string; status: string }) => {
+      if (oldAgent.status !== 'revoked') {
+        await cloudClient.revokeAgent(teamId, oldAgent.id);
+      }
+      const nextName = `${oldAgent.name.replace(/-next$/, '')}-next`.slice(0, 64);
+      return cloudClient.createAgentEnrollment(teamId, oldAgent.environment_id, nextName);
+    },
+    onSuccess: (res) => {
+      setEnrolledEnvName(activeEnv?.name || 'environment');
+      setEnrollCode(res.enrollment_code);
+      toast.success('Old agent revoked & new enrollment code generated!');
+      void qc.invalidateQueries({ queryKey: ['cloud-agents', teamId] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
   const deleteReportMut = useMutation({
     mutationFn: (reportId: string) => cloudClient.deleteReport(teamId, reportId),
     onSuccess: () => {
@@ -351,7 +377,7 @@ export function EnvironmentsPage() {
           <label>Agents &amp; PostgreSQL</label>
           <strong>{onlineAgents} online</strong>
           <small className="neutral">
-            <i /> {activeCaps.postgres_connected ? `PG ${activeCaps.pg_version || 'connected'}` : 'Waiting for PG probe'}
+            <i /> {activeCaps.postgres_connected ? 'PostgreSQL Connected' : 'Waiting for PG probe'}
           </small>
         </div>
         <div className="stat">
@@ -491,7 +517,7 @@ export function EnvironmentsPage() {
               <label>Writer Endpoint</label>
               <strong>{activeCaps.postgres_connected ? activeTopo.writer?.role || 'primary' : 'offline'}</strong>
               <small className="neutral">
-                <i /> {activeCaps.postgres_connected ? `PG ${activeCaps.pg_version || ''} · port ${activeTopo.writer?.server_port || 5432}` : 'Waiting for agent discovery'}
+                <i /> {activeCaps.postgres_connected ? `PostgreSQL Connected · port ${activeTopo.writer?.server_port || 5432}` : 'Waiting for agent discovery'}
               </small>
             </div>
             <div className="stat">
@@ -576,7 +602,7 @@ export function EnvironmentsPage() {
       <div className="dashgrid">
         <section className="panel">
           <div className="panelhead">
-            <h2>Connected Agents</h2>
+            <h2>Connected Agents (Switch / Revoke)</h2>
             <span>AUTO-REFRESH 5S</span>
           </div>
           <div className="table-scroll">
@@ -587,12 +613,13 @@ export function EnvironmentsPage() {
                   <th>Status</th>
                   <th>Host / Arch</th>
                   <th>Last Seen</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {agents.length === 0 ? (
                   <tr>
-                    <td colSpan={4}>No agents paired yet. Use 1-Click Connect above.</td>
+                    <td colSpan={5}>No agents paired yet. Use 1-Click Connect above.</td>
                   </tr>
                 ) : (
                   agents.map((a) => (
@@ -602,10 +629,28 @@ export function EnvironmentsPage() {
                         {a.name}
                       </td>
                       <td>
-                        <span className={`state-tag ${a.status === 'online' ? 'healthy' : ''}`}>{a.status}</span>
+                        <span className={`state-tag ${a.status === 'online' ? 'healthy' : a.status === 'revoked' ? 'down' : ''}`}>{a.status}</span>
                       </td>
                       <td className="mono">{a.hostname ? `${a.hostname} (${a.os_arch})` : 'pending'}</td>
                       <td className="mono">{a.last_seen_at ? a.last_seen_at.slice(0, 19) : 'never'}</td>
+                      <td style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          className="btn-secondary"
+                          disabled={switchAgentMut.isPending}
+                          onClick={() => switchAgentMut.mutate(a)}
+                        >
+                          Switch
+                        </button>
+                        {a.status !== 'revoked' && (
+                          <button
+                            className="btn-danger"
+                            disabled={revokeAgentMut.isPending}
+                            onClick={() => revokeAgentMut.mutate(a.id)}
+                          >
+                            Revoke
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   ))
                 )}
@@ -719,8 +764,8 @@ export function EnvironmentsPage() {
                   <XAxis dataKey="label" stroke="var(--muted)" fontSize={11} />
                   <YAxis stroke="var(--muted)" fontSize={11} />
                   <Tooltip />
-                  <Bar dataKey="sizeKB" name="Report Size (KB)" fill="#34d399" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="rtoMs" name="Measured RTO (ms)" fill="#38bdf8" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="sizeKB" name="Report Size (KB)" fill="#22c55e" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="rtoMs" name="Measured RTO (ms)" fill="#f43f5e" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             )}
@@ -747,8 +792,8 @@ export function EnvironmentsPage() {
                   <XAxis dataKey="day" stroke="var(--muted)" fontSize={11} />
                   <YAxis stroke="var(--muted)" fontSize={11} />
                   <Tooltip />
-                  <Area type="monotone" dataKey="writes" name="Est. D1 Writes" stroke="#34d399" fill="rgba(52,211,153,0.18)" />
-                  <Area type="monotone" dataKey="requests" name="Worker Requests" stroke="#38bdf8" fill="rgba(56,189,248,0.15)" />
+                  <Area type="monotone" dataKey="writes" name="Est. D1 Writes" stroke="#22c55e" fill="rgba(34,197,94,0.18)" />
+                  <Area type="monotone" dataKey="requests" name="Worker Requests" stroke="#f43f5e" fill="rgba(244,63,94,0.16)" />
                 </AreaChart>
               </ResponsiveContainer>
             )}

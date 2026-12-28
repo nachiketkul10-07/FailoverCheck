@@ -1,13 +1,29 @@
 import React from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
-import { Gauge, ShieldCheck } from 'lucide-react';
+import { Database, Gauge, Server, ShieldCheck } from 'lucide-react';
 import { apiClient } from '../api/client';
+import { cloudClient } from '../api/cloudClient';
 import type { SystemStatus, TimingRecommendation } from '../api/types';
 import { TopologyDiagram } from '../components/TopologyDiagram';
 
 export function TopologyPage({ status }: { status?: SystemStatus }) {
+  const teamId = localStorage.getItem('fc_team_id') || '';
+  const [selectedEnvId, setSelectedEnvId] = React.useState('');
+  const teamEnvsQ = useQuery({
+    queryKey: ['cloud-envs-topo', teamId],
+    queryFn: () => cloudClient.listEnvironments(teamId),
+    enabled: Boolean(teamId),
+    refetchInterval: 8000,
+  });
+  const teamEnvs = teamEnvsQ.data?.environments || [];
+  const activeTeamEnv = teamEnvs.find((e) => e.id === selectedEnvId) || teamEnvs[0];
+  let teamCaps: Record<string, any> = {};
+  let teamTopo: Record<string, any> = {};
+  try { teamCaps = JSON.parse(activeTeamEnv?.capabilities_json || '{}'); } catch { teamCaps = {}; }
+  try { teamTopo = JSON.parse(activeTeamEnv?.discovered_topology_json || '{}'); } catch { teamTopo = {}; }
+
   const topo = status?.topology;
   const timing = status?.timing;
   const pool = status?.pool;
@@ -56,9 +72,71 @@ export function TopologyPage({ status }: { status?: SystemStatus }) {
         </button>
       </div>
 
+      {teamId && teamEnvs.length > 0 && activeTeamEnv && (
+        <section className="panel" style={{ marginBottom: 16 }}>
+          <div className="panelhead">
+            <h2>Team Database Topology — {activeTeamEnv.name}</h2>
+            <select
+              className="select-input"
+              style={{ width: 'auto', padding: '4px 8px' }}
+              value={activeTeamEnv.id}
+              onChange={(e) => setSelectedEnvId(e.target.value)}
+            >
+              {teamEnvs.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.name} ({e.env_class})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="topo-wrap">
+            <div className="topo-routing-row">
+              <div className={`topo-node ${teamCaps.postgres_connected ? 'is-healthy' : 'is-degraded'}`}>
+                <Server size={16} />
+                <div className="topo-node-text">
+                  <b>fc-agent</b>
+                  <small>{teamCaps.postgres_connected ? 'Outbound HTTPS · Connected' : 'Waiting for PG probe'}</small>
+                </div>
+              </div>
+              <div className="topo-arrow"><div className="topo-arrow-line" />→</div>
+              <div className={`topo-node ${teamCaps.postgres_connected ? 'is-primary' : 'is-down'}`}>
+                <Database size={16} />
+                <div className="topo-node-text">
+                  <div className="topo-node-title">
+                    <b>PostgreSQL Writer</b>
+                    <span className="role-chip is-primary">{teamTopo.writer?.role || 'primary'}</span>
+                  </div>
+                  <small>{teamCaps.postgres_connected ? `Reachable · port ${teamTopo.writer?.server_port || 5432}` : 'Unreachable'}</small>
+                </div>
+              </div>
+            </div>
+            <div className="topo-dcs-bar" style={{ marginTop: 12 }}>
+              <div className={`topo-node compact ${teamCaps.has_replica ? 'is-healthy' : ''}`}>
+                <div className="topo-node-text">
+                  <b>Streaming Replicas</b>
+                  <small>{teamTopo.replication?.streaming_replicas ?? 0} active</small>
+                </div>
+              </div>
+              <div className={`topo-node compact ${teamCaps.has_patroni ? 'is-healthy' : ''}`}>
+                <div className="topo-node-text">
+                  <b>Patroni / etcd</b>
+                  <small>{teamCaps.has_patroni ? 'Configured' : 'Not configured'}</small>
+                </div>
+              </div>
+              <div className={`topo-node compact ${teamCaps.has_toxiproxy ? 'is-healthy' : ''}`}>
+                <div className="topo-node-text">
+                  <b>HAProxy / Toxiproxy</b>
+                  <small>{teamCaps.has_haproxy || teamCaps.has_toxiproxy ? 'Configured' : 'Not configured'}</small>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
       <section className="panel">
         <div className="panelhead">
-          <h2>Interactive data-path diagram</h2>
+          <h2>Interactive data-path diagram (Public Cluster Lab)</h2>
           <span>SAMPLED {topo?.sampled_at ? new Date(topo.sampled_at).toLocaleTimeString() : '—'}</span>
         </div>
         <TopologyDiagram topology={topo} />

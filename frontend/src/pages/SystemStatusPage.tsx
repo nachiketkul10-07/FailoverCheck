@@ -76,7 +76,7 @@ export function SystemStatusPage({
           <span>BOOT {status?.boot_id?.slice(0, 8) || '—'}</span>
         </div>
         {(status?.limitations || [
-          'Render Free spins down after 15 minutes of inactivity (~1 min cold start).',
+          'Public Lab spins down after 15 minutes of inactivity (~1 min cold start); Cloud Control Plane on Cloudflare stays online.',
           'Single-host laboratory: primary, replica, and etcd share one container.',
           'Ephemeral filesystem: server run history resets on container restart.',
         ]).map((lim) => (
