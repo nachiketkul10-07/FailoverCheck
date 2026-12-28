@@ -140,7 +140,6 @@ export async function handleJobAndReportRoutes(req: Request, env: Env, url: URL)
 
   if (req.method === 'POST' && !jobId) {
     await requireTeamRole(env.DB, sess.user.id, teamId, 'operator');
-    await reserveD1Writes(env, teamId, 2);
 
     const body = (await req.json()) as {
       environment_id?: string;
@@ -157,66 +156,73 @@ export async function handleJobAndReportRoutes(req: Request, env: Env, url: URL)
       throw new HttpError(400, 'invalid_scenario', 'Unknown or disallowed scenario_id');
     }
 
-    const envRow = await env.DB.prepare(
-      'SELECT id, env_class, is_destructive_enabled, require_two_person_approval, capabilities_json FROM environments WHERE id = ? AND team_id = ?'
-    )
-      .bind(envId, teamId)
-      .first<{
-        id: string;
-        env_class: string;
-        is_destructive_enabled: number;
-        require_two_person_approval: number;
-        capabilities_json: string;
-      }>();
-    if (!envRow) throw new HttpError(404, 'environment_not_found', 'Environment not found');
-
-    let caps: Partial<AgentCapabilities> = {};
+    const release = await reserveD1Writes(env, teamId, 2);
     try {
-      caps = JSON.parse(envRow.capabilities_json || '{}');
-    } catch {
-      caps = {};
+      const envRow = await env.DB.prepare(
+        'SELECT id, env_class, is_destructive_enabled, require_two_person_approval, capabilities_json FROM environments WHERE id = ? AND team_id = ?'
+      )
+        .bind(envId, teamId)
+        .first<{
+          id: string;
+          env_class: string;
+          is_destructive_enabled: number;
+          require_two_person_approval: number;
+          capabilities_json: string;
+        }>();
+      if (!envRow) throw new HttpError(404, 'environment_not_found', 'Environment not found');
+
+      let caps: Partial<AgentCapabilities> = {};
+      try {
+        caps = JSON.parse(envRow.capabilities_json || '{}');
+      } catch {
+        caps = {};
+      }
+
+      const support = evaluateScenarioSupport(
+        scenario,
+        envRow.env_class,
+        Boolean(envRow.is_destructive_enabled),
+        caps
+      );
+      if (!support.supported) {
+        throw new HttpError(422, 'scenario_not_supported', support.reason);
+      }
+
+      // Check idempotency key
+      const existing = await env.DB.prepare('SELECT * FROM jobs WHERE team_id = ? AND idempotency_key = ?')
+        .bind(teamId, idemKey)
+        .first();
+      if (existing) {
+        await release();
+        return jsonResponse(existing, 200);
+      }
+
+      const needsApproval = scenario.requiresApproval && Boolean(envRow.require_two_person_approval);
+      const initialStatus = needsApproval ? 'pending_approval' : 'queued';
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+
+      await env.DB.prepare(
+        `INSERT INTO jobs (id, team_id, environment_id, scenario_id, status, idempotency_key, options_json, requested_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(id, teamId, envId, scenarioId, initialStatus, idemKey, JSON.stringify(body.options || {}), sess.user.id, now)
+        .run();
+
+      await recordAudit(env.DB, teamId, sess.user.id, null, 'job.created', 'job', id, {
+        scenario_id: scenarioId,
+        environment_id: envId,
+        status: initialStatus,
+      });
+
+      return jsonResponse(
+        { id, team_id: teamId, environment_id: envId, scenario_id: scenarioId, status: initialStatus, created_at: now },
+        201
+      );
+    } catch (err) {
+      await release();
+      throw err;
     }
-
-    const support = evaluateScenarioSupport(
-      scenario,
-      envRow.env_class,
-      Boolean(envRow.is_destructive_enabled),
-      caps
-    );
-    if (!support.supported) {
-      throw new HttpError(422, 'scenario_not_supported', support.reason);
-    }
-
-    // Check idempotency key
-    const existing = await env.DB.prepare('SELECT * FROM jobs WHERE team_id = ? AND idempotency_key = ?')
-      .bind(teamId, idemKey)
-      .first();
-    if (existing) {
-      return jsonResponse(existing, 200);
-    }
-
-    const needsApproval = scenario.requiresApproval && Boolean(envRow.require_two_person_approval);
-    const initialStatus = needsApproval ? 'pending_approval' : 'queued';
-    const id = crypto.randomUUID();
-    const now = new Date().toISOString();
-
-    await env.DB.prepare(
-      `INSERT INTO jobs (id, team_id, environment_id, scenario_id, status, idempotency_key, options_json, requested_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-      .bind(id, teamId, envId, scenarioId, initialStatus, idemKey, JSON.stringify(body.options || {}), sess.user.id, now)
-      .run();
-
-    await recordAudit(env.DB, teamId, sess.user.id, null, 'job.created', 'job', id, {
-      scenario_id: scenarioId,
-      environment_id: envId,
-      status: initialStatus,
-    });
-
-    return jsonResponse(
-      { id, team_id: teamId, environment_id: envId, scenario_id: scenarioId, status: initialStatus, created_at: now },
-      201
-    );
   }
 
   if (jobId && req.method === 'GET' && !sub) {

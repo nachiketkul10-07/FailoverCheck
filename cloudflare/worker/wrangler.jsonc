@@ -32,13 +32,13 @@
         "GITHUB_CALLBACK_URL": "https://failovercheck.pages.dev/api/v1/auth/github/callback",
         "ALLOWED_ORIGINS": "https://failovercheck.pages.dev",
         "FREE_TIER_D1_ARTIFACTS_MAX_BYTES": "52428800",
-        "FREE_TIER_D1_DAILY_WRITES_CAP": "90000"
+        "FREE_TIER_D1_DAILY_WRITES_CAP": "80000"
       },
       "d1_databases": [
         {
           "binding": "DB",
           "database_name": "failovercheck-prod",
-          "database_id": "REPLACE_WITH_PROD_D1_ID",
+          "database_id": "13c556a8-e413-4729-8161-4d9913bb1071",
           "migrations_dir": "migrations"
         }
       ]

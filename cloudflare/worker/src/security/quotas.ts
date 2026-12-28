@@ -101,27 +101,42 @@ export async function reserveD1Writes(
   teamId: string,
   estimatedWrites: number,
   workerRequests = 1
-): Promise<void> {
+): Promise<() => Promise<void>> {
   const { d1DailyWritesCap } = getFreeTierCaps(env);
   const day = new Date().toISOString().slice(0, 10);
-  // +1 accounts for the reservation UPDATE write itself
+  // +1 accounts for the reservation INSERT/UPSERT write itself
   const totalReserved = Math.max(0, estimatedWrites) + 1;
 
-  await env.DB.prepare(
-    `INSERT OR IGNORE INTO usage_counters (team_id, period_day, worker_requests, d1_writes, d1_artifact_bytes_stored)
-     VALUES (?, ?, 0, 0, 0)`
-  )
-    .bind(teamId, day)
-    .run();
-
   const upd = await env.DB.prepare(
-    `UPDATE usage_counters
-     SET worker_requests = worker_requests + ?,
-         d1_writes = d1_writes + ?
-     WHERE team_id = ? AND period_day = ?
-       AND (SELECT COALESCE(SUM(d1_writes), 0) FROM usage_counters WHERE period_day = ?) + ? <= ?`
+    `INSERT INTO usage_counters (team_id, period_day, worker_requests, d1_writes, d1_artifact_bytes_stored)
+     SELECT ?, ?, ?, ?, 0
+     WHERE (
+       (SELECT COALESCE(SUM(d1_writes), 0) FROM usage_counters WHERE period_day = ?) +
+       (SELECT COALESCE(SUM(d1_writes), 0) FROM global_usage_counters WHERE period_day = ?) +
+       ? <= ?
+     )
+     ON CONFLICT (team_id, period_day) DO UPDATE SET
+       worker_requests = usage_counters.worker_requests + excluded.worker_requests,
+       d1_writes = usage_counters.d1_writes + excluded.d1_writes
+     WHERE (
+       (SELECT COALESCE(SUM(d1_writes), 0) FROM usage_counters WHERE period_day = ?) +
+       (SELECT COALESCE(SUM(d1_writes), 0) FROM global_usage_counters WHERE period_day = ?) +
+       excluded.d1_writes <= ?
+     )`
   )
-    .bind(workerRequests, totalReserved, teamId, day, day, totalReserved, d1DailyWritesCap)
+    .bind(
+      teamId,
+      day,
+      workerRequests,
+      totalReserved,
+      day,
+      day,
+      totalReserved,
+      d1DailyWritesCap,
+      day,
+      day,
+      d1DailyWritesCap
+    )
     .run();
 
   if (!upd.meta.changes) {
@@ -130,6 +145,91 @@ export async function reserveD1Writes(
       'free_tier_d1_write_cap_reached',
       `Application daily D1 write safety cap reached (${d1DailyWritesCap} estimated writes)`
     );
+  }
+
+  let released = false;
+  return async () => {
+    if (released || estimatedWrites <= 0) return;
+    released = true;
+    await reconcileD1Usage(env.DB, teamId, { d1WritesDelta: -estimatedWrites });
+  };
+}
+
+export async function reserveGlobalD1Writes(
+  env: Env,
+  estimatedWrites: number,
+  workerRequests = 1
+): Promise<() => Promise<void>> {
+  const { d1DailyWritesCap } = getFreeTierCaps(env);
+  const day = new Date().toISOString().slice(0, 10);
+  const totalReserved = Math.max(0, estimatedWrites) + 1;
+
+  const upd = await env.DB.prepare(
+    `INSERT INTO global_usage_counters (period_day, worker_requests, d1_writes)
+     SELECT ?, ?, ?
+     WHERE (
+       (SELECT COALESCE(SUM(d1_writes), 0) FROM usage_counters WHERE period_day = ?) +
+       (SELECT COALESCE(SUM(d1_writes), 0) FROM global_usage_counters WHERE period_day = ?) +
+       ? <= ?
+     )
+     ON CONFLICT (period_day) DO UPDATE SET
+       worker_requests = global_usage_counters.worker_requests + excluded.worker_requests,
+       d1_writes = global_usage_counters.d1_writes + excluded.d1_writes
+     WHERE (
+       (SELECT COALESCE(SUM(d1_writes), 0) FROM usage_counters WHERE period_day = ?) +
+       (SELECT COALESCE(SUM(d1_writes), 0) FROM global_usage_counters WHERE period_day = ?) +
+       excluded.d1_writes <= ?
+     )`
+  )
+    .bind(
+      day,
+      workerRequests,
+      totalReserved,
+      day,
+      day,
+      totalReserved,
+      d1DailyWritesCap,
+      day,
+      day,
+      d1DailyWritesCap
+    )
+    .run();
+
+  if (!upd.meta.changes) {
+    throw new HttpError(
+      429,
+      'free_tier_d1_write_cap_reached',
+      `Application daily D1 write safety cap reached (${d1DailyWritesCap} estimated writes)`
+    );
+  }
+
+  let released = false;
+  return async () => {
+    if (released || estimatedWrites <= 0) return;
+    released = true;
+    await reconcileGlobalD1Writes(env.DB, -estimatedWrites);
+  };
+}
+
+export async function reconcileGlobalD1Writes(db: D1Database, d1WritesDelta: number): Promise<void> {
+  if (d1WritesDelta === 0) return;
+  const day = new Date().toISOString().slice(0, 10);
+  const upd = await db
+    .prepare(
+      `UPDATE global_usage_counters
+       SET d1_writes = MAX(0, d1_writes + ?)
+       WHERE period_day = ?`
+    )
+    .bind(d1WritesDelta, day)
+    .run();
+  if (!upd.meta.changes && d1WritesDelta > 0) {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO global_usage_counters (period_day, worker_requests, d1_writes)
+         VALUES (?, 0, MAX(0, ?))`
+      )
+      .bind(day, d1WritesDelta)
+      .run();
   }
 }
 
@@ -144,16 +244,24 @@ export async function reconcileD1Usage(
   if (writesDelta === 0 && bytesDelta === 0) {
     return;
   }
-  await db
+  const upd = await db
     .prepare(
-      `INSERT INTO usage_counters (team_id, period_day, worker_requests, d1_writes, d1_artifact_bytes_stored)
-       VALUES (?, ?, 0, MAX(0, ?), MAX(0, ?))
-       ON CONFLICT (team_id, period_day) DO UPDATE SET
-         d1_writes = MAX(0, d1_writes + excluded.d1_writes),
-         d1_artifact_bytes_stored = MAX(0, d1_artifact_bytes_stored + excluded.d1_artifact_bytes_stored)`
+      `UPDATE usage_counters
+       SET d1_writes = MAX(0, d1_writes + ?),
+           d1_artifact_bytes_stored = MAX(0, d1_artifact_bytes_stored + ?)
+       WHERE team_id = ? AND period_day = ?`
     )
-    .bind(teamId, day, writesDelta, bytesDelta)
+    .bind(writesDelta, bytesDelta, teamId, day)
     .run();
+  if (!upd.meta.changes && (writesDelta > 0 || bytesDelta > 0)) {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO usage_counters (team_id, period_day, worker_requests, d1_writes, d1_artifact_bytes_stored)
+         VALUES (?, ?, 0, MAX(0, ?), MAX(0, ?))`
+      )
+      .bind(teamId, day, writesDelta, bytesDelta)
+      .run();
+  }
 }
 
 export async function enforceD1DailyWriteCap(env: Env): Promise<void> {

@@ -5,9 +5,8 @@ import { randomToken, sha256Hex } from '../security/crypto';
 import {
   getFreeTierCaps,
   reconcileD1Usage,
-  recordUsage,
   reserveD1Writes,
-  enforceD1DailyWriteCap,
+  reserveGlobalD1Writes,
 } from '../security/quotas';
 
 export async function recordAudit(
@@ -42,12 +41,12 @@ export async function handleTeamRoutes(req: Request, env: Env, url: URL): Promis
 
   if (req.method === 'POST' && path === '/api/v1/teams') {
     const sess = await requireSession(req, env);
-    await enforceD1DailyWriteCap(env);
     const body = (await req.json()) as { name?: string };
     const name = (body.name || '').trim();
     if (name.length < 2 || name.length > 64) {
       throw new HttpError(400, 'invalid_team_name', 'Team name must be 2-64 characters');
     }
+    const release = await reserveGlobalD1Writes(env, 3);
     const slugBase = name
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
@@ -56,30 +55,35 @@ export async function handleTeamRoutes(req: Request, env: Env, url: URL): Promis
     const teamId = crypto.randomUUID();
     const now = new Date().toISOString();
 
-    await env.DB.batch([
-      env.DB.prepare('INSERT INTO teams (id, name, slug, created_by, created_at) VALUES (?, ?, ?, ?, ?)').bind(
-        teamId,
-        name,
-        slug,
-        sess.user.id,
-        now
-      ),
-      env.DB.prepare('INSERT INTO memberships (team_id, user_id, role, created_at) VALUES (?, ?, ?, ?)').bind(
-        teamId,
-        sess.user.id,
-        'owner',
-        now
-      ),
-    ]);
-    await recordAudit(env.DB, teamId, sess.user.id, null, 'team.created', 'team', teamId, { name });
-    await recordUsage(env.DB, teamId, { workerRequests: 1, d1Writes: 3 });
+    try {
+      await env.DB.batch([
+        env.DB.prepare('INSERT INTO teams (id, name, slug, created_by, created_at) VALUES (?, ?, ?, ?, ?)').bind(
+          teamId,
+          name,
+          slug,
+          sess.user.id,
+          now
+        ),
+        env.DB.prepare('INSERT INTO memberships (team_id, user_id, role, created_at) VALUES (?, ?, ?, ?)').bind(
+          teamId,
+          sess.user.id,
+          'owner',
+          now
+        ),
+        env.DB.prepare(
+          'INSERT INTO audit_logs (team_id, actor_user_id, actor_agent_id, action, target_type, target_id, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        ).bind(teamId, sess.user.id, null, 'team.created', 'team', teamId, JSON.stringify({ name }), now),
+      ]);
+    } catch (err) {
+      await release();
+      throw err;
+    }
 
     return jsonResponse({ id: teamId, name, slug, role: 'owner', created_at: now }, 201);
   }
 
   if (req.method === 'POST' && path === '/api/v1/invitations/accept') {
     const sess = await requireSession(req, env);
-    await enforceD1DailyWriteCap(env);
     const body = (await req.json()) as { token?: string };
     const rawToken = (body.token || '').trim();
     if (!rawToken) {

@@ -245,16 +245,37 @@ function createMockEnv(overrides: Partial<Env> = {}): { env: Env; tables: Record
           );
           if (j) { j.status = 'queued'; j.approved_by = args[0]; j.approved_at = args[1]; return { meta: { changes: 1 } }; }
           return { meta: { changes: 0 } };
-        } else if (s.startsWith('INSERT OR IGNORE INTO usage_counters')) {
+        } else if (s.startsWith('UPDATE usage_counters SET d1_writes = MAX(0, d1_writes + ?)')) {
+          const existing = tables.usage_counters.find((u) => u.team_id === args[2] && u.period_day === args[3]);
+          if (existing) {
+            existing.d1_writes = Math.max(0, existing.d1_writes + Number(args[0]));
+            existing.d1_artifact_bytes_stored = Math.max(0, existing.d1_artifact_bytes_stored + Number(args[1]));
+            return { meta: { changes: 1 } };
+          }
+          return { meta: { changes: 0 } };
+        } else if (s.startsWith('INSERT INTO usage_counters (team_id, period_day, worker_requests, d1_writes, d1_artifact_bytes_stored) SELECT')) {
+          const day = args[4] as string;
+          const reserve = Number(args[6]);
+          const cap = Number(args[7]);
+          const totalToday = tables.usage_counters
+            .filter((u) => u.period_day === day)
+            .reduce((acc, u) => acc + Number(u.d1_writes || 0), 0);
+          if (totalToday + reserve > cap) {
+            return { meta: { changes: 0 } };
+          }
           const existing = tables.usage_counters.find((u) => u.team_id === args[0] && u.period_day === args[1]);
-          if (!existing) {
+          if (existing) {
+            existing.worker_requests += Number(args[2]);
+            existing.d1_writes += Number(args[3]);
+          } else {
             tables.usage_counters.push({
               team_id: args[0], period_day: args[1],
-              worker_requests: 0, d1_writes: 0, d1_artifact_bytes_stored: 0,
+              worker_requests: Number(args[2]), d1_writes: Number(args[3]), d1_artifact_bytes_stored: 0,
             });
           }
-        } else if (s.startsWith('UPDATE usage_counters SET worker_requests = worker_requests + ?')) {
-          const day = args[4] as string;
+          return { meta: { changes: 1 } };
+        } else if (s.startsWith('INSERT INTO global_usage_counters (period_day, worker_requests, d1_writes) SELECT')) {
+          const day = args[3] as string;
           const reserve = Number(args[5]);
           const cap = Number(args[6]);
           const totalToday = tables.usage_counters
@@ -263,10 +284,8 @@ function createMockEnv(overrides: Partial<Env> = {}): { env: Env; tables: Record
           if (totalToday + reserve > cap) {
             return { meta: { changes: 0 } };
           }
-          const row = tables.usage_counters.find((u) => u.team_id === args[2] && u.period_day === args[3]);
-          if (!row) return { meta: { changes: 0 } };
-          row.worker_requests += Number(args[0]);
-          row.d1_writes += Number(args[1]);
+          return { meta: { changes: 1 } };
+        } else if (s.startsWith('INSERT INTO global_usage_counters')) {
           return { meta: { changes: 1 } };
         } else if (s.startsWith('INSERT INTO usage_counters (team_id, period_day, worker_requests, d1_writes, d1_artifact_bytes_stored) VALUES (?, ?, 0,')) {
           const existing = tables.usage_counters.find((u) => u.team_id === args[0] && u.period_day === args[1]);
