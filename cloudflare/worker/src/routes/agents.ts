@@ -23,7 +23,14 @@ export async function handleAgentAdminRoutes(req: Request, env: Env, url: URL): 
     )
       .bind(teamId)
       .all();
-    return jsonResponse({ agents: res.results || [] });
+    const nowMs = Date.now();
+    const agents = (res.results || []).map((row) => {
+      const r = row as Record<string, unknown>;
+      const lastSeenMs = typeof r.last_seen_at === 'string' ? Date.parse(r.last_seen_at) : NaN;
+      const isStale = r.status === 'online' && (!Number.isFinite(lastSeenMs) || nowMs - lastSeenMs > 120_000);
+      return isStale ? { ...r, status: 'offline' } : r;
+    });
+    return jsonResponse({ agents });
   }
 
   if (req.method === 'POST' && !agentId) {
