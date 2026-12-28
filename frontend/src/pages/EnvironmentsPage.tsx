@@ -3,11 +3,13 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  BarChart3,
   CheckCircle2,
   Copy,
   Database,
   Download,
   Eye,
+  GitBranch,
   Play,
   Plus,
   Server,
@@ -29,6 +31,7 @@ import {
 } from 'recharts';
 import { toast } from 'sonner';
 import { cloudClient, CLOUD_API_URL } from '../api/cloudClient';
+import { TeamTopologyGraphic } from '../components/TeamTopologyGraphic';
 
 function parseJSONSafe<T>(raw: string | undefined, fallback: T): T {
   if (!raw) return fallback;
@@ -41,7 +44,6 @@ function parseJSONSafe<T>(raw: string | undefined, fallback: T): T {
 
 interface DiscoveredCaps {
   postgres_connected?: boolean;
-  pg_version?: string;
   has_replica?: boolean;
   has_patroni?: boolean;
   has_etcd?: boolean;
@@ -51,14 +53,6 @@ interface DiscoveredCaps {
   has_dcs_isolation_adapter?: boolean;
 }
 
-interface DiscoveredTopo {
-  pg_topology_type?: string;
-  writer?: { label?: string; reachable?: boolean; in_recovery?: boolean; role?: string; server_port?: number; error?: string };
-  reader?: { label?: string; reachable?: boolean; in_recovery?: boolean; role?: string; server_port?: number };
-  reader_read_only?: boolean;
-  replication?: { streaming_replicas?: number; state?: string; replay_lag_bytes?: number };
-}
-
 function getScenarioPrereqs(
   scenarioId: string,
   caps: DiscoveredCaps,
@@ -66,8 +60,7 @@ function getScenarioPrereqs(
   isProd: boolean
 ): Array<{ label: string; ok: boolean }> {
   const base = [{ label: 'PostgreSQL', ok: Boolean(caps.postgres_connected) }];
-  if (scenarioId === 'fc-06-replication-health') return base;
-  if (scenarioId === 'fc-05-tx-uncertainty') return base;
+  if (scenarioId === 'fc-06-replication-health' || scenarioId === 'fc-05-tx-uncertainty') return base;
   base.push({ label: isProd ? 'Non-prod env' : 'Destructive enabled', ok: !isProd && destructiveEnabled });
   if (scenarioId === 'fc-01-primary-crash') {
     base.push({ label: 'Failover adapter', ok: Boolean(caps.has_failover_adapter) });
@@ -86,6 +79,7 @@ export function EnvironmentsPage() {
   const qc = useQueryClient();
   const teamId = localStorage.getItem('fc_team_id') || '';
 
+  const [tab, setTab] = React.useState<'scenarios' | 'setup' | 'reports' | 'topology'>('scenarios');
   const [envName, setEnvName] = React.useState('');
   const [envClass, setEnvClass] = React.useState<'staging' | 'dev' | 'production'>('staging');
   const [allowDestructive, setAllowDestructive] = React.useState(false);
@@ -99,27 +93,28 @@ export function EnvironmentsPage() {
   const [reportScenarioFilter, setReportScenarioFilter] = React.useState<string>('all');
   const [inspectJobId, setInspectJobId] = React.useState<string>('');
   const [inspectReportId, setInspectReportId] = React.useState<string>('');
+  const [cmpA, setCmpA] = React.useState('');
+  const [cmpB, setCmpB] = React.useState('');
   const inspectorRef = React.useRef<HTMLElement | null>(null);
+
   const openInspector = (jobId: string, reportId = '') => {
     setInspectJobId(jobId);
     setInspectReportId(reportId);
     setTimeout(() => inspectorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   };
-  const [cmpA, setCmpA] = React.useState('');
-  const [cmpB, setCmpB] = React.useState('');
-
-  const envsQuery = useQuery({
-    queryKey: ['cloud-envs', teamId],
-    queryFn: () => cloudClient.listEnvironments(teamId),
-    enabled: Boolean(teamId),
-    refetchInterval: 8000,
-  });
 
   useQuery({
     queryKey: ['cloud-me-csrf'],
     queryFn: cloudClient.getMe,
     enabled: Boolean(teamId),
     retry: false,
+  });
+
+  const envsQuery = useQuery({
+    queryKey: ['cloud-envs', teamId],
+    queryFn: () => cloudClient.listEnvironments(teamId),
+    enabled: Boolean(teamId),
+    refetchInterval: 8000,
   });
 
   const envs = envsQuery.data?.environments || [];
@@ -198,6 +193,7 @@ export function EnvironmentsPage() {
       setSelectedEnvId(env.id);
       setEnrolledEnvName(env.name);
       setEnrollCode(enroll.enrollment_code);
+      setTab('setup');
       toast.success(`Environment "${env.name}" created & agent token ready!`);
       void qc.invalidateQueries({ queryKey: ['cloud-envs', teamId] });
       void qc.invalidateQueries({ queryKey: ['cloud-agents', teamId] });
@@ -227,6 +223,7 @@ export function EnvironmentsPage() {
       setAgentName('');
       setEnrolledEnvName(activeEnv?.name || 'environment');
       setEnrollCode(res.enrollment_code);
+      setTab('setup');
       toast.success('Agent enrollment code generated (expires in 24h)');
       void qc.invalidateQueries({ queryKey: ['cloud-agents', teamId] });
     },
@@ -236,7 +233,7 @@ export function EnvironmentsPage() {
   const submitJobMut = useMutation({
     mutationFn: (scenarioId: string) => cloudClient.createJob(teamId, activeEnvId, scenarioId),
     onSuccess: (job) => {
-      setInspectJobId(job.id);
+      openInspector(job.id);
       toast.success(`Job ${job.id.slice(0, 8)} queued (${job.status})`);
       void qc.invalidateQueries({ queryKey: ['cloud-jobs', teamId] });
     },
@@ -272,6 +269,7 @@ export function EnvironmentsPage() {
     onSuccess: (res) => {
       setEnrolledEnvName(activeEnv?.name || 'environment');
       setEnrollCode(res.enrollment_code);
+      setTab('setup');
       toast.success('Old agent revoked & new enrollment code generated!');
       void qc.invalidateQueries({ queryKey: ['cloud-agents', teamId] });
     },
@@ -296,6 +294,9 @@ export function EnvironmentsPage() {
             <b>Select or create a team workspace first</b>
             <p>Go to Team &amp; Access to sign in with GitHub and select your workspace.</p>
           </div>
+          <Link className="primary" to="/team">
+            Open Team &amp; Access
+          </Link>
         </div>
       </div>
     );
@@ -310,7 +311,6 @@ export function EnvironmentsPage() {
   const passRate = completedJobs.length > 0 ? ((passedJobs / completedJobs.length) * 100).toFixed(1) : '—';
 
   const activeCaps = parseJSONSafe<DiscoveredCaps>(activeEnv?.capabilities_json, {});
-  const activeTopo = parseJSONSafe<DiscoveredTopo>(activeEnv?.discovered_topology_json, {});
   const isDestructiveOn = Boolean(activeEnv?.is_destructive_enabled);
   const isTwoPersonOn = activeEnv?.require_two_person_approval !== 0 && activeEnv?.require_two_person_approval !== false;
   const isProdEnv = activeEnv?.env_class === 'production';
@@ -330,7 +330,6 @@ export function EnvironmentsPage() {
       label: `${r.scenario_id.slice(0, 5).toUpperCase()} (${r.id.slice(0, 4)})`,
       rtoMs: r.rto_ms ?? 0,
       sizeKB: Math.round((r.size_bytes / 1024) * 10) / 10,
-      outcome: r.outcome,
     }));
 
   const usage = usageQuery.data;
@@ -363,15 +362,34 @@ export function EnvironmentsPage() {
     <div className="content">
       <div className="title">
         <div>
-          <span className="eyebrow">CLOUD CONTROL PLANE · ANALYTICS &amp; ONBOARDING</span>
-          <h1>Team Dashboard, Topology &amp; Reports</h1>
+          <span className="eyebrow">CLOUD CONTROL PLANE · TEAM WORKSPACE</span>
+          <h1>Environments, Agents &amp; Reports</h1>
           <p>
-            Connect your PostgreSQL cluster in one click, inspect live capabilities, run tests, and explore D1 evidence reports.
+            Manage PostgreSQL environments, pair native Linux agents, execute tests, and inspect D1 evidence reports.
           </p>
+        </div>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          {envs.length > 0 && (
+            <select
+              className="select-input"
+              aria-label="Active Environment"
+              value={activeEnvId}
+              onChange={(e) => setSelectedEnvId(e.target.value)}
+            >
+              {envs.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.name} ({e.env_class})
+                </option>
+              ))}
+            </select>
+          )}
+          <button className="primary" onClick={() => setTab('setup')}>
+            <Plus size={14} /> Connect Database
+          </button>
         </div>
       </div>
 
-      {/* Top KPI Summary */}
+      {/* Compact Top KPI Strip */}
       <div className="statgrid">
         <div className="stat">
           <label>Total Cloud Runs</label>
@@ -383,14 +401,14 @@ export function EnvironmentsPage() {
         <div className="stat">
           <label>Team Pass Rate</label>
           <strong>{passRate === '—' ? '—' : `${passRate}%`}</strong>
-          <small className="neutral">
-            <i /> {reports.length} stored D1 reports
+          <small className="green">
+            <i /> {reports.length} D1 evidence reports
           </small>
         </div>
         <div className="stat">
           <label>Agents &amp; PostgreSQL</label>
           <strong>{onlineAgents} online</strong>
-          <small className="neutral">
+          <small className={activeCaps.postgres_connected ? 'green' : 'amber'}>
             <i /> {activeCaps.postgres_connected ? 'PostgreSQL Connected' : 'Waiting for PG probe'}
           </small>
         </div>
@@ -403,536 +421,512 @@ export function EnvironmentsPage() {
         </div>
       </div>
 
-      {/* 1-Click Connect Database + Active Environment Controls */}
-      <div className="dashgrid">
-        <section className="panel">
-          <div className="panelhead">
-            <h2>1-Click Connect Database &amp; Agent</h2>
-            <span>INSTANT SETUP</span>
-          </div>
-          <div className="topo-wrap form-grid">
-            <label className="form-field">
-              Database / Environment Name
-              <input
-                value={envName}
-                onChange={(e) => setEnvName(e.target.value)}
-                placeholder="e.g. my-app-staging-pg"
-              />
-            </label>
-            <label className="form-field">
-              Environment Class
-              <select
-                className="select-input"
-                value={envClass}
-                onChange={(e) => setEnvClass(e.target.value as 'staging' | 'dev' | 'production')}
-              >
-                <option value="staging">staging (recommended)</option>
-                <option value="dev">dev</option>
-                <option value="production">production (read-only locked)</option>
-              </select>
-            </label>
-            {envClass !== 'production' && (
-              <label className="form-field" style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <input
-                  type="checkbox"
-                  checked={allowDestructive}
-                  onChange={(e) => setAllowDestructive(e.target.checked)}
-                />
-                Enable destructive failover tests (requires Patroni/adapter)
-              </label>
-            )}
-            <button
-              className="primary"
-              disabled={!envName.trim() || oneClickConnectMut.isPending}
-              onClick={() => oneClickConnectMut.mutate()}
-            >
-              <Plus size={14} /> Connect Database &amp; Get Install Link
-            </button>
-          </div>
-        </section>
-
-        <section className="panel">
-          <div className="panelhead">
-            <h2>Active Environment &amp; Safety Controls</h2>
-            <span>OUTBOUND HTTPS</span>
-          </div>
-          <div className="topo-wrap form-grid">
-            <label className="form-field">
-              Selected Environment
-              <select
-                className="select-input"
-                value={activeEnvId}
-                onChange={(e) => setSelectedEnvId(e.target.value)}
-              >
-                {envs.map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.name} ({e.env_class})
-                  </option>
-                ))}
-              </select>
-            </label>
-            {activeEnv && !isProdEnv && (
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                <button
-                  className={isDestructiveOn ? 'primary' : 'btn-secondary'}
-                  disabled={updateEnvMut.isPending}
-                  onClick={() =>
-                    updateEnvMut.mutate({
-                      is_destructive_enabled: !isDestructiveOn,
-                      require_two_person_approval: isTwoPersonOn,
-                    })
-                  }
-                >
-                  <ShieldCheck size={13} />{' '}
-                  {isDestructiveOn ? 'Destructive Tests: ON' : 'Enable Destructive Tests'}
-                </button>
-                <button
-                  className={isTwoPersonOn ? 'btn-secondary' : 'primary'}
-                  disabled={updateEnvMut.isPending}
-                  onClick={() =>
-                    updateEnvMut.mutate({
-                      is_destructive_enabled: isDestructiveOn,
-                      require_two_person_approval: !isTwoPersonOn,
-                    })
-                  }
-                >
-                  {isTwoPersonOn ? '2-Person Approval: ON' : '2-Person Approval: OFF'}
-                </button>
-              </div>
-            )}
-            <label className="form-field">
-              New Agent Name (optional)
-              <input
-                value={agentName}
-                onChange={(e) => setAgentName(e.target.value)}
-                placeholder={activeEnv ? `${activeEnv.name}-agent` : 'db-agent-01'}
-              />
-            </label>
-            <button
-              className="btn-secondary"
-              disabled={!activeEnvId || createAgentMut.isPending}
-              onClick={() => createAgentMut.mutate()}
-            >
-              <Terminal size={14} /> Generate Install Command for Selected Env
-            </button>
-          </div>
-        </section>
+      {/* Clean Segmented SaaS Tabs */}
+      <div className="saas-tabs" role="tablist">
+        <button className={`saas-tab ${tab === 'scenarios' ? 'active' : ''}`} onClick={() => setTab('scenarios')}>
+          <Play size={14} /> Scenarios &amp; Jobs ({jobs.length})
+        </button>
+        <button className={`saas-tab ${tab === 'setup' ? 'active' : ''}`} onClick={() => setTab('setup')}>
+          <Terminal size={14} /> Setup &amp; Agents ({agents.length})
+        </button>
+        <button className={`saas-tab ${tab === 'reports' ? 'active' : ''}`} onClick={() => setTab('reports')}>
+          <BarChart3 size={14} /> Reports &amp; Analytics ({reports.length})
+        </button>
+        <button className={`saas-tab ${tab === 'topology' ? 'active' : ''}`} onClick={() => setTab('topology')}>
+          <GitBranch size={14} /> Live Topology
+        </button>
       </div>
 
-      {/* Live Discovered PostgreSQL Topology & HA Stack Inspector */}
-      {activeEnv && (
-        <section className="panel">
-          <div className="panelhead">
-            <h2>Live Discovered Topology — {activeEnv.name}</h2>
-            <span>{activeCaps.has_replica ? 'HA CLUSTER' : 'SINGLE-NODE ENDPOINT'}</span>
+      {/* TAB 1: SCENARIOS & JOBS */}
+      {tab === 'scenarios' && (
+        <>
+          <div className="dashgrid">
+            <section className="panel">
+              <div className="panelhead">
+                <h2>Scenario Capability Matrix — {activeEnv?.name || 'None'}</h2>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {(['all', 'ready', 'blocked'] as const).map((f) => (
+                    <button key={f} className={scenarioFilter === f ? 'primary' : 'btn-secondary'} onClick={() => setScenarioFilter(f)}>
+                      {f}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {!activeEnvId ? (
+                <div className="topo-wrap">
+                  <div className="notice">
+                    <div>
+                      <b>No environment selected</b>
+                      <p>Switch to the Setup &amp; Agents tab to register a PostgreSQL database in 1 click.</p>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="table-scroll">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Scenario &amp; Prerequisites</th>
+                        <th>Status</th>
+                        <th>Run</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredScenarios.map((s) => {
+                        const prereqs = getScenarioPrereqs(s.id, activeCaps, isDestructiveOn, isProdEnv);
+                        return (
+                          <tr key={s.id}>
+                            <td>
+                              <div>
+                                <b>{s.code}</b> · {s.title}
+                              </div>
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                                {prereqs.map((p) => (
+                                  <span key={p.label} className={`state-tag ${p.ok ? 'healthy' : ''}`} style={{ fontSize: 11 }}>
+                                    {p.ok ? '✓' : '✗'} {p.label}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td>
+                              {s.supported ? (
+                                <span className="state-tag healthy">
+                                  <CheckCircle2 size={12} style={{ marginRight: 4 }} />
+                                  Ready
+                                </span>
+                              ) : (
+                                <span className="state-tag">{s.support_reason}</span>
+                              )}
+                            </td>
+                            <td>
+                              <button
+                                className="primary"
+                                disabled={!s.supported || submitJobMut.isPending}
+                                onClick={() => submitJobMut.mutate(s.id)}
+                              >
+                                <Play size={12} /> Run
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            <section className="panel">
+              <div className="panelhead">
+                <h2>Job Queue &amp; Live Progress</h2>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {(['all', 'passed', 'failed', 'active'] as const).map((f) => (
+                    <button key={f} className={jobFilter === f ? 'primary' : 'btn-secondary'} onClick={() => setJobFilter(f)}>
+                      {f}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Job</th>
+                      <th>Scenario</th>
+                      <th>Status</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredJobs.slice(0, 12).map((j) => (
+                      <tr key={j.id}>
+                        <td className="mono">{j.id.slice(0, 8)}</td>
+                        <td className="mono">{j.scenario_id}</td>
+                        <td>
+                          <span className={`state-tag ${j.status === 'passed' ? 'healthy' : j.status === 'failed' ? 'failed' : ''}`}>
+                            {j.status}
+                          </span>
+                        </td>
+                        <td>
+                          <button
+                            className="btn-secondary"
+                            onClick={() => openInspector(j.id, reports.find((r) => r.job_id === j.id)?.id || '')}
+                          >
+                            <Eye size={12} /> Inspect
+                          </button>
+                          {j.status === 'pending_approval' && (
+                            <button className="btn-secondary" style={{ marginLeft: 6 }} onClick={() => approveJobMut.mutate(j.id)}>
+                              Approve
+                            </button>
+                          )}
+                          {['pending_approval', 'queued', 'leased', 'running'].includes(j.status) && (
+                            <button className="btn-danger" style={{ marginLeft: 6 }} onClick={() => cloudClient.cancelJob(teamId, j.id)}>
+                              <XCircle size={12} /> Cancel
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
           </div>
-          <div className="statgrid" style={{ padding: 14 }}>
-            <div className="stat">
-              <label>Writer Endpoint</label>
-              <strong>{activeCaps.postgres_connected ? activeTopo.writer?.role || 'primary' : 'offline'}</strong>
-              <small className="neutral">
-                <i /> {activeCaps.postgres_connected ? `PostgreSQL Connected · port ${activeTopo.writer?.server_port || 5432}` : 'Waiting for agent discovery'}
-              </small>
-            </div>
-            <div className="stat">
-              <label>Streaming Replicas</label>
-              <strong>{activeTopo.replication?.streaming_replicas ?? 0}</strong>
-              <small className="neutral">
-                <i /> {activeCaps.has_replica ? `Lag ${activeTopo.replication?.replay_lag_bytes ?? 0} B` : 'No replica detected (managed single endpoint)'}
-              </small>
-            </div>
-            <div className="stat">
-              <label>HA &amp; Fault Stack</label>
-              <strong>{activeCaps.has_patroni ? 'Patroni HA' : 'Standalone'}</strong>
-              <small className="neutral">
-                <i /> Patroni: {activeCaps.has_patroni ? '✓' : '✗'} · etcd: {activeCaps.has_etcd ? '✓' : '✗'} · Toxiproxy: {activeCaps.has_toxiproxy ? '✓' : '✗'}
-              </small>
-            </div>
-            <div className="stat">
-              <label>Full 7-Scenario HA Lab</label>
-              <strong>{activeCaps.has_patroni && activeCaps.has_replica ? 'Ready' : 'Playground'}</strong>
-              <small className="neutral">
-                <i />{' '}
-                {activeCaps.has_patroni && activeCaps.has_replica ? (
-                  'All HA prerequisites detected'
-                ) : (
-                  <Link to="/playground">Run FC-01..07 in Built-in Patroni Lab →</Link>
-                )}
-              </small>
-            </div>
-          </div>
-        </section>
+        </>
       )}
 
-      {/* Guided 3-Step Agent Setup Card */}
-      {enrollCode && (
-        <section className="panel" style={{ borderColor: 'var(--accent)' }}>
-          <div className="panelhead">
-            <h2>Guided Agent Setup — {enrolledEnvName}</h2>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button className={arch === 'amd64' ? 'primary' : 'btn-secondary'} onClick={() => setArch('amd64')}>
-                Linux x86_64
-              </button>
-              <button className={arch === 'arm64' ? 'primary' : 'btn-secondary'} onClick={() => setArch('arm64')}>
-                Linux ARM64
-              </button>
-            </div>
-          </div>
-          <div className="topo-wrap" style={{ display: 'grid', gap: 12 }}>
-            <div>
-              <b>Step 1 — Run this one-line installer on your Linux database host:</b>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
-                <code className="mono" style={{ flex: 1, padding: 10, background: 'var(--surface-2)', borderRadius: 6, overflowX: 'auto' }}>
-                  {installCmd}
-                </code>
-                <button
-                  className="primary"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(installCmd);
-                    toast.success('Install command copied!');
-                  }}
-                >
-                  <Copy size={14} /> Copy
+      {/* TAB 2: SETUP & AGENTS */}
+      {tab === 'setup' && (
+        <>
+          <div className="dashgrid">
+            <section className="panel">
+              <div className="panelhead">
+                <h2>1-Click Connect Database &amp; Agent</h2>
+                <span>INSTANT SETUP</span>
+              </div>
+              <div className="topo-wrap form-grid">
+                <label className="form-field">
+                  Database / Environment Name
+                  <input value={envName} onChange={(e) => setEnvName(e.target.value)} placeholder="e.g. my-app-staging-pg" />
+                </label>
+                <label className="form-field">
+                  Environment Class
+                  <select className="select-input" value={envClass} onChange={(e) => setEnvClass(e.target.value as 'staging' | 'dev' | 'production')}>
+                    <option value="staging">staging (recommended)</option>
+                    <option value="dev">dev</option>
+                    <option value="production">production (read-only locked)</option>
+                  </select>
+                </label>
+                {envClass !== 'production' && (
+                  <label className="form-field" style={{ flexDirection: 'row', alignItems: 'center' }}>
+                    <input type="checkbox" checked={allowDestructive} onChange={(e) => setAllowDestructive(e.target.checked)} />
+                    Enable destructive failover tests (requires Patroni/adapter)
+                  </label>
+                )}
+                <button className="primary" disabled={!envName.trim() || oneClickConnectMut.isPending} onClick={() => oneClickConnectMut.mutate()}>
+                  <Plus size={14} /> Connect Database &amp; Get Install Link
                 </button>
               </div>
-            </div>
-            <div>
-              <b>Step 2 — Add your PostgreSQL connection string locally (never sent to cloud):</b>
-              <p style={{ marginTop: 4 }}>
-                Edit <code>/etc/failovercheck/agent.json</code> and set <code>"writer_dsn": "postgres://user:pass@127.0.0.1:5432/dbname?sslmode=require"</code> and <code>"lab_schema": "failovercheck_lab"</code>.
-              </p>
-            </div>
-            <div>
-              <b>Step 3 — Start the agent service:</b>
-              <p style={{ marginTop: 4 }}>
-                Run <code>sudo systemctl enable --now fc-agent</code>. Within 5–30 seconds, your agent appears <b>online</b> below and unlocks supported tests automatically.
-              </p>
-            </div>
-          </div>
-        </section>
-      )}
+            </section>
 
-      {/* Connected Agents & Interactive Scenario Matrix */}
-      <div className="dashgrid">
-        <section className="panel">
-          <div className="panelhead">
-            <h2>Connected Agents (Switch / Revoke)</h2>
-            <span>AUTO-REFRESH 5S</span>
-          </div>
-          <div className="table-scroll">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Status</th>
-                  <th>Host / Arch</th>
-                  <th>Last Seen</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {agents.length === 0 ? (
-                  <tr>
-                    <td colSpan={5}>No agents paired yet. Use 1-Click Connect above.</td>
-                  </tr>
-                ) : (
-                  agents.map((a) => (
-                    <tr key={a.id}>
-                      <td>
-                        <Server size={13} style={{ marginRight: 6 }} />
-                        {a.name}
-                      </td>
-                      <td>
-                        <span className={`state-tag ${a.status === 'online' ? 'healthy' : a.status === 'revoked' ? 'down' : ''}`}>{a.status}</span>
-                      </td>
-                      <td className="mono">{a.hostname ? `${a.hostname} (${a.os_arch})` : 'pending'}</td>
-                      <td className="mono">{a.last_seen_at ? a.last_seen_at.slice(0, 19) : 'never'}</td>
-                      <td style={{ display: 'flex', gap: 6 }}>
-                        <button
-                          className="btn-secondary"
-                          disabled={switchAgentMut.isPending}
-                          onClick={() => switchAgentMut.mutate(a)}
-                        >
-                          Switch
-                        </button>
-                        {a.status !== 'revoked' && (
-                          <button
-                            className="btn-danger"
-                            disabled={revokeAgentMut.isPending}
-                            onClick={() => revokeAgentMut.mutate(a.id)}
-                          >
-                            Revoke
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))
+            <section className="panel">
+              <div className="panelhead">
+                <h2>Safety Controls &amp; Agent Pairing</h2>
+                <span>OUTBOUND HTTPS</span>
+              </div>
+              <div className="topo-wrap form-grid">
+                {activeEnv && !isProdEnv && (
+                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                    <button
+                      className={isDestructiveOn ? 'primary' : 'btn-secondary'}
+                      disabled={updateEnvMut.isPending}
+                      onClick={() => updateEnvMut.mutate({ is_destructive_enabled: !isDestructiveOn, require_two_person_approval: isTwoPersonOn })}
+                    >
+                      <ShieldCheck size={13} /> {isDestructiveOn ? 'Destructive Tests: ON' : 'Enable Destructive Tests'}
+                    </button>
+                    <button
+                      className={isTwoPersonOn ? 'btn-secondary' : 'primary'}
+                      disabled={updateEnvMut.isPending}
+                      onClick={() => updateEnvMut.mutate({ is_destructive_enabled: isDestructiveOn, require_two_person_approval: !isTwoPersonOn })}
+                    >
+                      {isTwoPersonOn ? '2-Person Approval: ON' : '2-Person Approval: OFF'}
+                    </button>
+                  </div>
                 )}
-              </tbody>
-            </table>
+                <label className="form-field">
+                  New Agent Name (optional)
+                  <input value={agentName} onChange={(e) => setAgentName(e.target.value)} placeholder={activeEnv ? `${activeEnv.name}-agent` : 'db-agent-01'} />
+                </label>
+                <button className="btn-secondary" disabled={!activeEnvId || createAgentMut.isPending} onClick={() => createAgentMut.mutate()}>
+                  <Terminal size={14} /> Generate Install Command for Selected Env
+                </button>
+              </div>
+            </section>
           </div>
-        </section>
 
-        {activeEnvId && (
+          {enrollCode && (
+            <section className="panel" style={{ borderColor: 'var(--mint)' }}>
+              <div className="panelhead">
+                <h2>Guided Agent Setup — {enrolledEnvName}</h2>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button className={arch === 'amd64' ? 'primary' : 'btn-secondary'} onClick={() => setArch('amd64')}>
+                    Linux x86_64
+                  </button>
+                  <button className={arch === 'arm64' ? 'primary' : 'btn-secondary'} onClick={() => setArch('arm64')}>
+                    Linux ARM64
+                  </button>
+                </div>
+              </div>
+              <div className="topo-wrap" style={{ display: 'grid', gap: 12 }}>
+                <div>
+                  <b>Step 1 — Run this one-line installer on your Linux database host:</b>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
+                    <code className="mono" style={{ flex: 1, padding: 10, background: 'var(--surface2)', borderRadius: 6, overflowX: 'auto' }}>
+                      {installCmd}
+                    </code>
+                    <button
+                      className="primary"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(installCmd);
+                        toast.success('Install command copied!');
+                      }}
+                    >
+                      <Copy size={14} /> Copy
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <b>Step 2 — Add your PostgreSQL connection string locally (never sent to cloud):</b>
+                  <p style={{ marginTop: 4 }}>
+                    Edit <code>/etc/failovercheck/agent.json</code> and set <code>"writer_dsn": "postgres://user:pass@127.0.0.1:5432/dbname?sslmode=require"</code> and <code>"lab_schema": "failovercheck_lab"</code>.
+                  </p>
+                </div>
+                <div>
+                  <b>Step 3 — Start the agent service:</b>
+                  <p style={{ marginTop: 4 }}>
+                    Run <code>sudo systemctl enable --now fc-agent</code>. Within 5–30 seconds, your agent appears <b>online</b> below.
+                  </p>
+                </div>
+              </div>
+            </section>
+          )}
+
           <section className="panel">
             <div className="panelhead">
-              <h2>Scenario Capability Matrix</h2>
-              <div style={{ display: 'flex', gap: 6 }}>
-                {(['all', 'ready', 'blocked'] as const).map((f) => (
-                  <button
-                    key={f}
-                    className={scenarioFilter === f ? 'primary' : 'btn-secondary'}
-                    onClick={() => setScenarioFilter(f)}
-                  >
-                    {f}
-                  </button>
-                ))}
-              </div>
+              <h2>Connected Agents (Switch / Revoke)</h2>
+              <span>AUTO-REFRESH 5S</span>
             </div>
             <div className="table-scroll">
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Scenario &amp; Prerequisites</th>
+                    <th>Name</th>
                     <th>Status</th>
-                    <th>Run</th>
+                    <th>Host / Arch</th>
+                    <th>Last Seen</th>
+                    <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredScenarios.map((s) => {
-                    const prereqs = getScenarioPrereqs(s.id, activeCaps, isDestructiveOn, isProdEnv);
-                    return (
-                      <tr key={s.id}>
+                  {agents.length === 0 ? (
+                    <tr>
+                      <td colSpan={5}>No agents paired yet. Use 1-Click Connect above.</td>
+                    </tr>
+                  ) : (
+                    agents.map((a) => (
+                      <tr key={a.id}>
                         <td>
-                          <div>
-                            <b>{s.code}</b> · {s.title}
-                          </div>
-                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-                            {prereqs.map((p) => (
-                              <span key={p.label} className={`state-tag ${p.ok ? 'healthy' : ''}`} style={{ fontSize: 11 }}>
-                                {p.ok ? '✓' : '✗'} {p.label}
-                              </span>
-                            ))}
-                          </div>
+                          <Server size={13} style={{ marginRight: 6 }} />
+                          {a.name}
                         </td>
                         <td>
-                          {s.supported ? (
-                            <span className="state-tag healthy">
-                              <CheckCircle2 size={12} style={{ marginRight: 4 }} />
-                              Ready
-                            </span>
-                          ) : (
-                            <span className="state-tag">{s.support_reason}</span>
+                          <span className={`state-tag ${a.status === 'online' ? 'healthy' : a.status === 'revoked' ? 'down' : ''}`}>{a.status}</span>
+                        </td>
+                        <td className="mono">{a.hostname ? `${a.hostname} (${a.os_arch})` : 'pending'}</td>
+                        <td className="mono">{a.last_seen_at ? a.last_seen_at.slice(0, 19) : 'never'}</td>
+                        <td style={{ display: 'flex', gap: 6 }}>
+                          <button className="btn-secondary" disabled={switchAgentMut.isPending} onClick={() => switchAgentMut.mutate(a)}>
+                            Switch
+                          </button>
+                          {a.status !== 'revoked' && (
+                            <button className="btn-danger" disabled={revokeAgentMut.isPending} onClick={() => revokeAgentMut.mutate(a.id)}>
+                              Revoke
+                            </button>
                           )}
                         </td>
-                        <td>
-                          <button
-                            className="primary"
-                            disabled={!s.supported || submitJobMut.isPending}
-                            onClick={() => submitJobMut.mutate(s.id)}
-                          >
-                            <Play size={12} /> Run
-                          </button>
-                        </td>
                       </tr>
-                    );
-                  })}
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
           </section>
-        )}
-      </div>
+        </>
+      )}
 
-      {/* Interactive Analytics Charts */}
-      <div className="dashgrid">
-        <section className="panel">
-          <div className="panelhead">
-            <h2>Team Test Analytics ({filteredReports.length} Reports)</h2>
-            <select
-              className="select-input"
-              style={{ width: 'auto', padding: '4px 8px' }}
-              value={reportScenarioFilter}
-              onChange={(e) => setReportScenarioFilter(e.target.value)}
-            >
-              <option value="all">All Scenarios</option>
-              <option value="fc-06-replication-health">FC-06 Diagnostics</option>
-              <option value="fc-05-tx-uncertainty">FC-05 Idempotency</option>
-              <option value="fc-01-primary-crash">FC-01 Primary Crash</option>
-              <option value="fc-02-planned-switchover">FC-02 Switchover</option>
-            </select>
-          </div>
-          <div style={{ padding: 14, height: 260 }}>
-            {chartData.length === 0 ? (
-              <div className="notice">
-                <div>
-                  <Activity size={16} />
-                  <b>No test reports for this filter</b>
-                  <p>Run FC-06 or FC-05 above to populate live analytics and downloadable D1 reports.</p>
-                </div>
+      {/* TAB 3: REPORTS & ANALYTICS */}
+      {tab === 'reports' && (
+        <>
+          <div className="dashgrid">
+            <section className="panel">
+              <div className="panelhead">
+                <h2>Team Test Analytics ({filteredReports.length} Reports)</h2>
+                <select className="select-input" style={{ width: 'auto', padding: '4px 8px' }} value={reportScenarioFilter} onChange={(e) => setReportScenarioFilter(e.target.value)}>
+                  <option value="all">All Scenarios</option>
+                  <option value="fc-06-replication-health">FC-06 Diagnostics</option>
+                  <option value="fc-05-tx-uncertainty">FC-05 Idempotency</option>
+                  <option value="fc-03-network-interruption">FC-03 TCP Cut</option>
+                  <option value="fc-04-network-latency">FC-04 Latency</option>
+                  <option value="fc-02-planned-switchover">FC-02 Switchover</option>
+                </select>
               </div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={chartData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
-                  <XAxis dataKey="label" stroke="var(--muted)" fontSize={11} />
-                  <YAxis stroke="var(--muted)" fontSize={11} />
-                  <Tooltip />
-                  <Bar dataKey="sizeKB" name="Report Size (KB)" fill="#22c55e" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="rtoMs" name="Measured RTO (ms)" fill="#f43f5e" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-        </section>
-
-        <section className="panel">
-          <div className="panelhead">
-            <h2>Daily D1 Usage &amp; API Requests</h2>
-            <span>FREE-TIER SAFEGUARD</span>
-          </div>
-          <div style={{ padding: 14, height: 260 }}>
-            {usageSeries.length === 0 ? (
-              <div className="notice">
-                <div>
-                  <b>No daily usage recorded yet</b>
-                  <p>Worker requests and estimated D1 row writes appear here automatically.</p>
-                </div>
-              </div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={usageSeries}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
-                  <XAxis dataKey="day" stroke="var(--muted)" fontSize={11} />
-                  <YAxis stroke="var(--muted)" fontSize={11} />
-                  <Tooltip />
-                  <Area type="monotone" dataKey="writes" name="Est. D1 Writes" stroke="#22c55e" fill="rgba(34,197,94,0.18)" />
-                  <Area type="monotone" dataKey="requests" name="Worker Requests" stroke="#f43f5e" fill="rgba(244,63,94,0.16)" />
-                </AreaChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-        </section>
-      </div>
-
-      {/* Job Queue + Evidence Reports */}
-      <div className="dashgrid">
-        <section className="panel">
-          <div className="panelhead">
-            <h2>Job Queue &amp; Live Progress</h2>
-            <div style={{ display: 'flex', gap: 6 }}>
-              {(['all', 'passed', 'failed', 'active'] as const).map((f) => (
-                <button key={f} className={jobFilter === f ? 'primary' : 'btn-secondary'} onClick={() => setJobFilter(f)}>
-                  {f}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="table-scroll">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Job</th>
-                  <th>Scenario</th>
-                  <th>Status</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredJobs.slice(0, 12).map((j) => (
-                  <tr key={j.id}>
-                    <td className="mono">{j.id.slice(0, 8)}</td>
-                    <td className="mono">{j.scenario_id}</td>
-                    <td>
-                      <span className={`state-tag ${j.status === 'passed' ? 'healthy' : j.status === 'failed' ? 'failed' : ''}`}>
-                        {j.status}
-                      </span>
-                    </td>
-                    <td>
-                      <button
-                        className="btn-secondary"
-                        onClick={() => openInspector(j.id, reports.find((r) => r.job_id === j.id)?.id || '')}
-                      >
-                        <Eye size={12} /> Inspect
-                      </button>
-                      {j.status === 'pending_approval' && (
-                        <button className="btn-secondary" style={{ marginLeft: 6 }} onClick={() => approveJobMut.mutate(j.id)}>
-                          Approve
-                        </button>
-                      )}
-                      {['pending_approval', 'queued', 'leased', 'running'].includes(j.status) && (
-                        <button className="btn-danger" style={{ marginLeft: 6 }} onClick={() => cloudClient.cancelJob(teamId, j.id)}>
-                          <XCircle size={12} /> Cancel
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <section className="panel">
-          <div className="panelhead">
-            <h2>Stored Evidence Reports (D1 Bounded)</h2>
-            <span>JSON · HTML · JUNIT XML</span>
-          </div>
-          <div className="table-scroll">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Scenario</th>
-                  <th>Outcome</th>
-                  <th>Size</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredReports.length === 0 ? (
-                  <tr>
-                    <td colSpan={4}>No reports generated yet.</td>
-                  </tr>
+              <div style={{ padding: 14, height: 240 }}>
+                {chartData.length === 0 ? (
+                  <div className="notice">
+                    <div>
+                      <Activity size={16} />
+                      <b>No test reports for this filter</b>
+                      <p>Run scenarios in the Scenarios &amp; Jobs tab to populate analytics.</p>
+                    </div>
+                  </div>
                 ) : (
-                  filteredReports.map((r) => (
-                    <tr key={r.id}>
-                      <td className="mono">{r.scenario_id}</td>
-                      <td>
-                        <span className={`state-tag ${r.outcome === 'passed' ? 'healthy' : ''}`}>{r.outcome}</span>
-                      </td>
-                      <td className="mono">{(r.size_bytes / 1024).toFixed(1)} KB</td>
-                      <td style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        <button
-                          className="btn-secondary"
-                          onClick={() => openInspector(r.job_id, r.id)}
-                        >
-                          <Database size={12} /> View
-                        </button>
-                        <a className="btn-secondary" href={cloudClient.reportDownloadUrl(teamId, r.id, 'json')} download={`report-${r.id.slice(0, 8)}.json`}>
-                          <Download size={12} /> JSON
-                        </a>
-                        <a className="btn-secondary" href={cloudClient.reportDownloadUrl(teamId, r.id, 'html')} target="_blank" rel="noreferrer">
-                          <Download size={12} /> HTML
-                        </a>
-                        <a className="btn-secondary" href={cloudClient.reportDownloadUrl(teamId, r.id, 'junit')} download={`report-${r.id.slice(0, 8)}.xml`}>
-                          <Download size={12} /> JUnit
-                        </a>
-                        <button className="btn-danger" onClick={() => deleteReportMut.mutate(r.id)}>
-                          <Trash2 size={12} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={chartData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
+                      <XAxis dataKey="label" stroke="var(--muted)" fontSize={11} />
+                      <YAxis stroke="var(--muted)" fontSize={11} />
+                      <Tooltip />
+                      <Bar dataKey="sizeKB" name="Report Size (KB)" fill="#22c55e" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="rtoMs" name="Measured RTO (ms)" fill="#f43f5e" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
                 )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
+              </div>
+            </section>
 
-      {/* Interactive Job Timeline & Report Inspector */}
+            <section className="panel">
+              <div className="panelhead">
+                <h2>Daily D1 Usage &amp; API Requests</h2>
+                <span>FREE-TIER SAFEGUARD</span>
+              </div>
+              <div style={{ padding: 14, height: 240 }}>
+                {usageSeries.length === 0 ? (
+                  <div className="notice">
+                    <div>
+                      <b>No daily usage recorded yet</b>
+                      <p>Worker requests and estimated D1 row writes appear here automatically.</p>
+                    </div>
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={usageSeries}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
+                      <XAxis dataKey="day" stroke="var(--muted)" fontSize={11} />
+                      <YAxis stroke="var(--muted)" fontSize={11} />
+                      <Tooltip />
+                      <Area type="monotone" dataKey="writes" name="Est. D1 Writes" stroke="#22c55e" fill="rgba(34,197,94,0.18)" />
+                      <Area type="monotone" dataKey="requests" name="Worker Requests" stroke="#f43f5e" fill="rgba(244,63,94,0.16)" />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </section>
+          </div>
+
+          <section className="panel">
+            <div className="panelhead">
+              <h2>Stored Evidence Reports (D1 Bounded)</h2>
+              <span>JSON · HTML · JUNIT XML</span>
+            </div>
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Scenario</th>
+                    <th>Outcome</th>
+                    <th>Size</th>
+                    <th>SHA-256</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredReports.length === 0 ? (
+                    <tr>
+                      <td colSpan={5}>No reports generated yet.</td>
+                    </tr>
+                  ) : (
+                    filteredReports.map((r) => (
+                      <tr key={r.id}>
+                        <td className="mono">{r.scenario_id}</td>
+                        <td>
+                          <span className={`state-tag ${r.outcome === 'passed' ? 'healthy' : 'failed'}`}>{r.outcome}</span>
+                        </td>
+                        <td className="mono">{(r.size_bytes / 1024).toFixed(1)} KB</td>
+                        <td className="mono">{r.checksum_sha256.slice(0, 12)}…</td>
+                        <td style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <button className="btn-secondary" onClick={() => openInspector(r.job_id, r.id)}>
+                            <Database size={12} /> View
+                          </button>
+                          <a className="btn-secondary" href={cloudClient.reportDownloadUrl(teamId, r.id, 'json')} download={`report-${r.id.slice(0, 8)}.json`}>
+                            <Download size={12} /> JSON
+                          </a>
+                          <a className="btn-secondary" href={cloudClient.reportDownloadUrl(teamId, r.id, 'html')} target="_blank" rel="noreferrer">
+                            <Download size={12} /> HTML
+                          </a>
+                          <a className="btn-secondary" href={cloudClient.reportDownloadUrl(teamId, r.id, 'junit')} download={`report-${r.id.slice(0, 8)}.xml`}>
+                            <Download size={12} /> JUnit
+                          </a>
+                          <button className="btn-danger" onClick={() => deleteReportMut.mutate(r.id)}>
+                            <Trash2 size={12} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="panel">
+            <div className="panelhead">
+              <h2>Report Comparison (Regression Check)</h2>
+              <span>D1 ARTIFACTS</span>
+            </div>
+            <div className="topo-wrap form-grid">
+              <label className="form-field">
+                Baseline Report
+                <select className="select-input" value={cmpA} onChange={(e) => setCmpA(e.target.value)}>
+                  <option value="">Select baseline...</option>
+                  {reports.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.scenario_id} · {r.outcome} ({r.created_at.slice(0, 16)})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="form-field">
+                Candidate Report
+                <select className="select-input" value={cmpB} onChange={(e) => setCmpB(e.target.value)}>
+                  <option value="">Select candidate...</option>
+                  {reports.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.scenario_id} · {r.outcome} ({r.created_at.slice(0, 16)})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {compareQuery.data && (
+              <div className="topo-wrap">
+                <div className="checkrow">
+                  <span>RTO Delta</span>
+                  <b>{compareQuery.data.delta.rto_ms !== null ? `${compareQuery.data.delta.rto_ms} ms` : 'unavailable'}</b>
+                </div>
+                <div className="checkrow">
+                  <span>Regression Detected</span>
+                  <b>{compareQuery.data.delta.regression_detected ? 'YES' : 'No'}</b>
+                </div>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+
+      {/* TAB 4: LIVE TOPOLOGY */}
+      {tab === 'topology' && (
+        <section className="panel">
+          <div className="panelhead">
+            <h2>Live Discovered Topology — {activeEnv?.name || 'None'}</h2>
+            <span>{activeCaps.has_replica ? 'HA CLUSTER' : 'SINGLE-NODE ENDPOINT'}</span>
+          </div>
+          <TeamTopologyGraphic env={activeEnv} />
+        </section>
+      )}
+
+      {/* Shared Live Run & Report Inspector */}
       {(inspectJobId || inspectReportId) && (
-        <section ref={inspectorRef} className="panel" style={{ borderColor: 'var(--mint)' }}>
+        <section ref={inspectorRef} className="panel" style={{ borderColor: 'var(--mint)', marginTop: 16 }}>
           <div className="panelhead">
             <h2>Live Run &amp; Report Inspector</h2>
             <button
@@ -1022,56 +1016,12 @@ export function EnvironmentsPage() {
                       null,
                       2
                     )
-                  : 'Select "View" on a report to inspect full JSON evidence.'}
+                  : 'Waiting for report artifact...'}
               </pre>
             </div>
           </div>
         </section>
       )}
-
-      {/* Report Comparison */}
-      <section className="panel">
-        <div className="panelhead">
-          <h2>Report Comparison (Regression Check)</h2>
-          <span>D1 ARTIFACTS</span>
-        </div>
-        <div className="topo-wrap form-grid">
-          <label className="form-field">
-            Baseline Report
-            <select className="select-input" value={cmpA} onChange={(e) => setCmpA(e.target.value)}>
-              <option value="">Select baseline...</option>
-              {reports.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.scenario_id} · {r.outcome} ({r.created_at.slice(0, 16)})
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="form-field">
-            Candidate Report
-            <select className="select-input" value={cmpB} onChange={(e) => setCmpB(e.target.value)}>
-              <option value="">Select candidate...</option>
-              {reports.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.scenario_id} · {r.outcome} ({r.created_at.slice(0, 16)})
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        {compareQuery.data && (
-          <div className="topo-wrap">
-            <div className="checkrow">
-              <span>RTO Delta</span>
-              <b>{compareQuery.data.delta.rto_ms !== null ? `${compareQuery.data.delta.rto_ms} ms` : 'unavailable'}</b>
-            </div>
-            <div className="checkrow">
-              <span>Regression Detected</span>
-              <b>{compareQuery.data.delta.regression_detected ? 'YES' : 'No'}</b>
-            </div>
-          </div>
-        )}
-      </section>
     </div>
   );
 }
