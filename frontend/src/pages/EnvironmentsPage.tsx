@@ -109,6 +109,13 @@ export function EnvironmentsPage() {
     refetchInterval: 8000,
   });
 
+  useQuery({
+    queryKey: ['cloud-me-csrf'],
+    queryFn: cloudClient.getMe,
+    enabled: Boolean(teamId),
+    retry: false,
+  });
+
   const envs = envsQuery.data?.environments || [];
   const activeEnv = envs.find((e) => e.id === selectedEnvId) || envs[0];
   const activeEnvId = activeEnv?.id || '';
