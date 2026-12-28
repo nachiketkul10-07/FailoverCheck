@@ -1,7 +1,9 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { Activity } from 'lucide-react';
+import { cloudClient } from '../api/cloudClient';
 import {
   Bar,
   BarChart,
@@ -15,6 +17,16 @@ import {
 import type { MetricsSummary } from '../api/types';
 
 export function AnalyticsPage({ metrics }: { metrics?: MetricsSummary }) {
+  const teamId = localStorage.getItem('fc_team_id') || '';
+  const cloudReportsQ = useQuery({
+    queryKey: ['cloud-reports-analytics', teamId],
+    queryFn: () => cloudClient.listReports(teamId),
+    enabled: Boolean(teamId),
+    retry: false,
+  });
+  const cloudReports = cloudReportsQ.data?.reports || [];
+  const cloudPassed = cloudReports.filter((r) => r.outcome === 'passed').length;
+
   const runs = metrics?.recent_runs || [];
   const series = [...runs].reverse().map((r) => ({
     label: `${r.scenario_code} (${r.id.slice(0, 4)})`,
@@ -43,6 +55,31 @@ export function AnalyticsPage({ metrics }: { metrics?: MetricsSummary }) {
           </p>
         </div>
       </div>
+
+      {teamId && cloudReports.length > 0 && (
+        <section className="panel" style={{ marginBottom: 18 }}>
+          <div className="panelhead">
+            <h2>Cloud Team Workspace Analytics ({cloudReports.length} Reports)</h2>
+            <Link to="/environments">Open Full Team Dashboard &amp; Reports →</Link>
+          </div>
+          <div className="statgrid" style={{ padding: 14 }}>
+            <div className="stat">
+              <label>Cloud Pass Rate</label>
+              <strong>{((cloudPassed / cloudReports.length) * 100).toFixed(1)}%</strong>
+              <small className="neutral">
+                <i /> {cloudPassed} passed / {cloudReports.length} total
+              </small>
+            </div>
+            <div className="stat">
+              <label>Latest Cloud Scenario</label>
+              <strong>{cloudReports[0].scenario_id.slice(0, 5).toUpperCase()}</strong>
+              <small className="neutral">
+                <i /> {cloudReports[0].outcome} · {(cloudReports[0].size_bytes / 1024).toFixed(1)} KB
+              </small>
+            </div>
+          </div>
+        </section>
+      )}
 
       <div className="statgrid">
         <div className="stat">

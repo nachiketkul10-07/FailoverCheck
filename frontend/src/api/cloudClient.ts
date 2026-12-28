@@ -3,7 +3,9 @@ import type {
   CloudAgent,
   CloudEnvironment,
   CloudJob,
+  CloudJobDetail,
   CloudReport,
+  CloudUsageResponse,
   ReportComparison,
   ScenarioCapability,
   TeamRole,
@@ -70,12 +72,7 @@ export const cloudClient = {
       `/api/v1/teams/${teamId}/audit`
     ),
   getUsage: (teamId: string) =>
-    cloudReq<{
-      caps: { d1ArtifactsMaxBytes: number; d1DailyWritesCap: number };
-      team_d1_artifact_bytes: number;
-      team_report_count: number;
-      artifact_store: string;
-    }>(`/api/v1/teams/${teamId}/usage`),
+    cloudReq<CloudUsageResponse>(`/api/v1/teams/${teamId}/usage`),
   listEnvironments: (teamId: string) =>
     cloudReq<{ environments: CloudEnvironment[] }>(`/api/v1/teams/${teamId}/environments`),
   createEnvironment: (
@@ -103,6 +100,8 @@ export const cloudClient = {
     }),
   listJobs: (teamId: string) =>
     cloudReq<{ jobs: CloudJob[] }>(`/api/v1/teams/${teamId}/jobs`),
+  getJob: (teamId: string, jobId: string) =>
+    cloudReq<CloudJobDetail>(`/api/v1/teams/${teamId}/jobs/${jobId}`),
   createJob: (teamId: string, environment_id: string, scenario_id: string) =>
     cloudReq<CloudJob>(`/api/v1/teams/${teamId}/jobs`, {
       method: 'POST',
@@ -114,6 +113,14 @@ export const cloudClient = {
     cloudReq<CloudJob>(`/api/v1/teams/${teamId}/jobs/${jobId}/cancel`, { method: 'POST' }),
   listReports: (teamId: string) =>
     cloudReq<{ reports: CloudReport[] }>(`/api/v1/teams/${teamId}/reports`),
+  reportDownloadUrl: (teamId: string, reportId: string, format: 'json' | 'html' | 'junit') =>
+    `${CLOUD_API_URL}/api/v1/teams/${teamId}/reports/${reportId}?format=${format}`,
+  getReportJson: (teamId: string, reportId: string) =>
+    cloudReq<Record<string, unknown>>(`/api/v1/teams/${teamId}/reports/${reportId}?format=json`),
+  deleteReport: (teamId: string, reportId: string) =>
+    cloudReq<{ status: string; id: string }>(`/api/v1/teams/${teamId}/reports/${reportId}`, {
+      method: 'DELETE',
+    }),
   compareReports: (teamId: string, a: string, b: string) =>
     cloudReq<ReportComparison>(
       `/api/v1/teams/${teamId}/reports/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`
