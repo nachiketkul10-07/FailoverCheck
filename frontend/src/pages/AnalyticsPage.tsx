@@ -2,9 +2,11 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
-import { Activity } from 'lucide-react';
+import { Activity, ArrowUpRight, Database } from 'lucide-react';
 import { cloudClient } from '../api/cloudClient';
 import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
@@ -18,14 +20,71 @@ import type { MetricsSummary } from '../api/types';
 
 export function AnalyticsPage({ metrics }: { metrics?: MetricsSummary }) {
   const teamId = localStorage.getItem('fc_team_id') || '';
+  const [source, setSource] = React.useState<'team' | 'lab'>(() => (teamId ? 'team' : 'lab'));
+
   const cloudReportsQ = useQuery({
     queryKey: ['cloud-reports-analytics', teamId],
     queryFn: () => cloudClient.listReports(teamId),
-    enabled: Boolean(teamId),
+    enabled: Boolean(teamId) && source === 'team',
     retry: false,
   });
+  const cloudUsageQ = useQuery({
+    queryKey: ['cloud-usage-analytics', teamId],
+    queryFn: () => cloudClient.getUsage(teamId),
+    enabled: Boolean(teamId) && source === 'team',
+    retry: false,
+  });
+
   const cloudReports = cloudReportsQ.data?.reports || [];
   const cloudPassed = cloudReports.filter((r) => r.outcome === 'passed').length;
+  const cloudFailed = cloudReports.filter((r) => r.outcome === 'failed').length;
+  const timedReports = cloudReports.filter((r) => r.rto_ms != null);
+  const avgTeamRto = timedReports.length
+    ? Math.round(timedReports.reduce((s, r) => s + (r.rto_ms || 0), 0) / timedReports.length)
+    : null;
+  const sortedRtos = [...timedReports].map((r) => r.rto_ms || 0).sort((a, b) => a - b);
+  const p95TeamRto = sortedRtos.length
+    ? sortedRtos[Math.min(sortedRtos.length - 1, Math.floor(sortedRtos.length * 0.95))]
+    : null;
+
+  const scenarioMap = new Map<
+    string,
+    { scenario: string; total: number; passed: number; failed: number; rtoSum: number; rtoCount: number; latest: string }
+  >();
+  for (const r of cloudReports) {
+    const code = r.scenario_id || 'unknown';
+    const cur = scenarioMap.get(code) || {
+      scenario: code,
+      total: 0,
+      passed: 0,
+      failed: 0,
+      rtoSum: 0,
+      rtoCount: 0,
+      latest: r.created_at,
+    };
+    cur.total += 1;
+    if (r.outcome === 'passed') cur.passed += 1;
+    else cur.failed += 1;
+    if (r.rto_ms != null) {
+      cur.rtoSum += r.rto_ms;
+      cur.rtoCount += 1;
+    }
+    if (r.created_at > cur.latest) cur.latest = r.created_at;
+    scenarioMap.set(code, cur);
+  }
+  const scenarioBreakdown = Array.from(scenarioMap.values()).map((s) => ({
+    ...s,
+    passRate: s.total ? Math.round((s.passed / s.total) * 100) : 0,
+    avgRtoMs: s.rtoCount ? Math.round(s.rtoSum / s.rtoCount) : 0,
+  }));
+
+  const usage = cloudUsageQ.data;
+  const dailySeries = [...(usage?.daily_counters || [])].reverse().map((d) => ({
+    date: d.period_day.slice(5),
+    writes: d.d1_writes,
+    requests: d.worker_requests,
+  }));
+  const todayWrites = usage?.daily_counters?.[0]?.d1_writes ?? 0;
 
   const runs = metrics?.recent_runs || [];
   const series = [...runs].reverse().map((r) => ({
@@ -47,39 +106,227 @@ export function AnalyticsPage({ metrics }: { metrics?: MetricsSummary }) {
     >
       <div className="title">
         <div>
-          <div className="eyebrow">MEASURED TELEMETRY · CURRENT BOOT</div>
+          <div className="eyebrow">ANALYTICS / RELIABILITY TELEMETRY</div>
           <h1>Analytics</h1>
           <p>
-            All charts reflect real recorded backend runs from this boot ({metrics?.boot_id?.slice(0, 8) || '—'}).
-            No synthetic or default series are shown.
+            {source === 'team'
+              ? 'D1-persisted team reports, scenario pass rates, measured RTO, and free-tier quota telemetry.'
+              : `All charts reflect real recorded backend runs from this boot (${metrics?.boot_id?.slice(0, 8) || '—'}). No synthetic or default series are shown.`}
           </p>
+        </div>
+        <div className="source-switch" role="tablist" aria-label="Analytics data source">
+          <button
+            type="button"
+            className={source === 'team' ? 'active' : ''}
+            onClick={() => setSource('team')}
+          >
+            Cloud Team Workspace
+          </button>
+          <button
+            type="button"
+            className={source === 'lab' ? 'active' : ''}
+            onClick={() => setSource('lab')}
+          >
+            Public Cluster Lab
+          </button>
         </div>
       </div>
 
-      {teamId && cloudReports.length > 0 && (
-        <section className="panel" style={{ marginBottom: 18 }}>
-          <div className="panelhead">
-            <h2>Cloud Team Workspace Analytics ({cloudReports.length} Reports)</h2>
-            <Link to="/environments">Open Full Team Dashboard &amp; Reports →</Link>
-          </div>
-          <div className="statgrid" style={{ padding: 14 }}>
-            <div className="stat">
-              <label>Cloud Pass Rate</label>
-              <strong>{((cloudPassed / cloudReports.length) * 100).toFixed(1)}%</strong>
-              <small className="neutral">
-                <i /> {cloudPassed} passed / {cloudReports.length} total
-              </small>
+      {source === 'team' ? (
+        !teamId ? (
+          <section className="panel" style={{ padding: 28 }}>
+            <div className="tableempty" style={{ minHeight: 220 }}>
+              <div className="emptyicon">
+                <Database size={22} />
+              </div>
+              <b>Sign in to view Cloud Team analytics</b>
+              <span>
+                Select or create a team in Team &amp; Access, or switch to Public Cluster Lab above.
+              </span>
+              <div style={{ display: 'flex', gap: 10, marginTop: 8 }}>
+                <Link className="primary" to="/teams">
+                  Open Team &amp; Access <ArrowUpRight size={14} />
+                </Link>
+                <button className="btn-secondary" onClick={() => setSource('lab')}>
+                  View Public Cluster Lab
+                </button>
+              </div>
             </div>
-            <div className="stat">
-              <label>Latest Cloud Scenario</label>
-              <strong>{cloudReports[0].scenario_id.slice(0, 5).toUpperCase()}</strong>
-              <small className="neutral">
-                <i /> {cloudReports[0].outcome} · {(cloudReports[0].size_bytes / 1024).toFixed(1)} KB
-              </small>
+          </section>
+        ) : (
+          <>
+            <div className="statgrid">
+              <div className="stat">
+                <label>Stored team reports</label>
+                <strong>{cloudReports.length}</strong>
+                <small className={cloudPassed > 0 ? 'green' : 'neutral'}>
+                  <i /> {cloudPassed} passed · {cloudFailed} failed
+                </small>
+              </div>
+              <div className="stat">
+                <label>Team pass rate</label>
+                <strong>
+                  {cloudReports.length > 0
+                    ? `${Math.round((cloudPassed / cloudReports.length) * 100)}%`
+                    : '—'}
+                </strong>
+                <small className="neutral">
+                  <i /> Across all scenarios
+                </small>
+              </div>
+              <div className="stat">
+                <label>Avg measured RTO</label>
+                <strong>{avgTeamRto != null ? `${avgTeamRto} ms` : '—'}</strong>
+                <small className={avgTeamRto != null ? 'green' : 'neutral'}>
+                  <i /> {p95TeamRto != null ? `P95: ${p95TeamRto} ms` : 'No timed runs yet'}
+                </small>
+              </div>
+              <div className="stat">
+                <label>D1 storage &amp; writes</label>
+                <strong>
+                  {Math.round((usage?.team_d1_artifact_bytes || 0) / 1024)} KB
+                </strong>
+                <small className="neutral">
+                  <i /> {todayWrites.toLocaleString()} estimated writes today
+                </small>
+              </div>
             </div>
-          </div>
-        </section>
-      )}
+
+            {cloudReports.length === 0 ? (
+              <section className="panel">
+                <div className="tableempty" style={{ minHeight: 220 }}>
+                  <div className="emptyicon">
+                    <Activity size={22} />
+                  </div>
+                  <b>No cloud team reports recorded yet</b>
+                  <span>Run scenarios in Team Environments to populate D1 reliability analytics.</span>
+                  <Link to="/environments">
+                    Open Team Environments <ArrowUpRight size={14} />
+                  </Link>
+                </div>
+              </section>
+            ) : (
+              <>
+                <div className="dashgrid">
+                  <section className="panel">
+                    <div className="panelhead">
+                      <h2>Scenario pass vs fail</h2>
+                      <span>BY SCENARIO</span>
+                    </div>
+                    <div style={{ height: 260, padding: '16px 12px 8px 0' }}>
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={scenarioBreakdown}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="var(--line)" />
+                          <XAxis dataKey="scenario" tick={{ fontSize: 10, fill: 'var(--muted)' }} />
+                          <YAxis tick={{ fontSize: 10, fill: 'var(--muted)' }} allowDecimals={false} />
+                          <Tooltip
+                            contentStyle={{
+                              background: 'var(--surface)',
+                              border: '1px solid var(--line)',
+                              fontSize: 12,
+                            }}
+                          />
+                          <Legend />
+                          <Bar dataKey="passed" name="Passed" fill="#22c55e" radius={[4, 4, 0, 0]} />
+                          <Bar dataKey="failed" name="Failed" fill="#ef4444" radius={[4, 4, 0, 0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </section>
+
+                  <section className="panel">
+                    <div className="panelhead">
+                      <h2>Daily D1 activity (writes &amp; requests)</h2>
+                      <span>LAST 14 DAYS</span>
+                    </div>
+                    {dailySeries.length === 0 ? (
+                      <div className="emptychart">
+                        <b>No daily usage counters yet</b>
+                      </div>
+                    ) : (
+                      <div style={{ height: 260, padding: '16px 12px 8px 0' }}>
+                        <ResponsiveContainer width="100%" height="100%">
+                          <AreaChart data={dailySeries}>
+                            <CartesianGrid strokeDasharray="3 3" stroke="var(--line)" />
+                            <XAxis dataKey="date" tick={{ fontSize: 10, fill: 'var(--muted)' }} />
+                            <YAxis tick={{ fontSize: 10, fill: 'var(--muted)' }} />
+                            <Tooltip
+                              contentStyle={{
+                                background: 'var(--surface)',
+                                border: '1px solid var(--line)',
+                                fontSize: 12,
+                              }}
+                            />
+                            <Legend />
+                            <Area
+                              type="monotone"
+                              dataKey="writes"
+                              name="Est. D1 writes"
+                              stroke="var(--mint2)"
+                              fill="var(--mint-soft)"
+                            />
+                            <Area
+                              type="monotone"
+                              dataKey="requests"
+                              name="Worker requests"
+                              stroke="#e85d2a"
+                              fill="rgba(232,93,42,0.18)"
+                            />
+                          </AreaChart>
+                        </ResponsiveContainer>
+                      </div>
+                    )}
+                  </section>
+                </div>
+
+                <section className="panel" style={{ marginTop: 18 }}>
+                  <div className="panelhead">
+                    <h2>Scenario reliability breakdown</h2>
+                    <Link to="/environments" className="mono-link">
+                      Compare reports in Environments <ArrowUpRight size={13} />
+                    </Link>
+                  </div>
+                  <div className="table-scroll">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Scenario</th>
+                          <th>Total runs</th>
+                          <th>Passed</th>
+                          <th>Failed</th>
+                          <th>Pass rate</th>
+                          <th>Avg RTO</th>
+                          <th>Latest run</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {scenarioBreakdown.map((s) => (
+                          <tr key={s.scenario}>
+                            <td className="mono">
+                              <strong>{s.scenario}</strong>
+                            </td>
+                            <td className="mono">{s.total}</td>
+                            <td className="mono" style={{ color: 'var(--mint)' }}>
+                              {s.passed}
+                            </td>
+                            <td className="mono" style={{ color: s.failed ? 'var(--red)' : 'var(--muted)' }}>
+                              {s.failed}
+                            </td>
+                            <td className="mono">{s.passRate}%</td>
+                            <td className="mono">{s.rtoCount ? `${s.avgRtoMs} ms` : '—'}</td>
+                            <td className="mono">{new Date(s.latest).toLocaleString()}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              </>
+            )}
+          </>
+        )
+      ) : (
+        <>
 
       <div className="statgrid">
         <div className="stat">
@@ -182,6 +429,8 @@ export function AnalyticsPage({ metrics }: { metrics?: MetricsSummary }) {
             </div>
           </section>
         </div>
+      )}
+        </>
       )}
     </motion.div>
   );
