@@ -21,7 +21,30 @@ export function setCloudCsrfToken(tok: string) {
   csrfToken = tok;
 }
 
+async function ensureCsrfToken() {
+  if (!csrfToken) {
+    try {
+      const res = await fetch(`${CLOUD_API_URL}/api/v1/auth/me`, {
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as AuthMeResponse;
+        if (data.csrf_token) {
+          csrfToken = data.csrf_token;
+        }
+      }
+    } catch {
+      // ignore; server will return 401/403 if unauthenticated
+    }
+  }
+}
+
 async function cloudReq<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    await ensureCsrfToken();
+  }
   const headers: Record<string, string> = {
     Accept: 'application/json',
     ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
