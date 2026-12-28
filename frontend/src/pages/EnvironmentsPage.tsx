@@ -99,6 +99,12 @@ export function EnvironmentsPage() {
   const [reportScenarioFilter, setReportScenarioFilter] = React.useState<string>('all');
   const [inspectJobId, setInspectJobId] = React.useState<string>('');
   const [inspectReportId, setInspectReportId] = React.useState<string>('');
+  const inspectorRef = React.useRef<HTMLElement | null>(null);
+  const openInspector = (jobId: string, reportId = '') => {
+    setInspectJobId(jobId);
+    setInspectReportId(reportId);
+    setTimeout(() => inspectorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+  };
   const [cmpA, setCmpA] = React.useState('');
   const [cmpB, setCmpB] = React.useState('');
 
@@ -161,10 +167,11 @@ export function EnvironmentsPage() {
     refetchInterval: 3000,
   });
 
+  const effectiveReportId = inspectReportId || jobDetailQuery.data?.report?.id || '';
   const reportJsonQuery = useQuery({
-    queryKey: ['cloud-report-json', teamId, inspectReportId],
-    queryFn: () => cloudClient.getReportJson(teamId, inspectReportId),
-    enabled: Boolean(teamId && inspectReportId),
+    queryKey: ['cloud-report-json', teamId, effectiveReportId],
+    queryFn: () => cloudClient.getReportJson(teamId, effectiveReportId),
+    enabled: Boolean(teamId && effectiveReportId),
   });
 
   const compareQuery = useQuery({
@@ -842,7 +849,10 @@ export function EnvironmentsPage() {
                       </span>
                     </td>
                     <td>
-                      <button className="btn-secondary" onClick={() => setInspectJobId(j.id)}>
+                      <button
+                        className="btn-secondary"
+                        onClick={() => openInspector(j.id, reports.find((r) => r.job_id === j.id)?.id || '')}
+                      >
                         <Eye size={12} /> Inspect
                       </button>
                       {j.status === 'pending_approval' && (
@@ -894,10 +904,7 @@ export function EnvironmentsPage() {
                       <td style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                         <button
                           className="btn-secondary"
-                          onClick={() => {
-                            setInspectReportId(r.id);
-                            setInspectJobId(r.job_id);
-                          }}
+                          onClick={() => openInspector(r.job_id, r.id)}
                         >
                           <Database size={12} /> View
                         </button>
@@ -925,7 +932,7 @@ export function EnvironmentsPage() {
 
       {/* Interactive Job Timeline & Report Inspector */}
       {(inspectJobId || inspectReportId) && (
-        <section className="panel">
+        <section ref={inspectorRef} className="panel" style={{ borderColor: 'var(--mint)' }}>
           <div className="panelhead">
             <h2>Live Run &amp; Report Inspector</h2>
             <button
