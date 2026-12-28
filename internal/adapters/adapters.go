@@ -26,11 +26,39 @@ func NewPatroniAdapter() *PatroniAdapter {
 }
 
 func (p *PatroniAdapter) Switchover(ctx context.Context, patroniBaseURL, leaderName, candidateName string) error {
-	payload, _ := json.Marshal(map[string]string{
-		"leader":    leaderName,
-		"candidate": candidateName,
-	})
-	url := strings.TrimRight(patroniBaseURL, "/") + "/switchover"
+	base := strings.TrimRight(patroniBaseURL, "/")
+	if leaderName == "" {
+		creq, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/cluster", nil)
+		if err != nil {
+			return err
+		}
+		cresp, err := p.Client.Do(creq)
+		if err != nil {
+			return err
+		}
+		var cluster struct {
+			Members []struct {
+				Name string `json:"name"`
+				Role string `json:"role"`
+			} `json:"members"`
+		}
+		decErr := json.NewDecoder(cresp.Body).Decode(&cluster)
+		_ = cresp.Body.Close()
+		if decErr == nil {
+			for _, m := range cluster.Members {
+				if m.Role == "leader" || m.Role == "primary" {
+					leaderName = m.Name
+					break
+				}
+			}
+		}
+	}
+	bodyMap := map[string]string{"leader": leaderName}
+	if candidateName != "" {
+		bodyMap["candidate"] = candidateName
+	}
+	payload, _ := json.Marshal(bodyMap)
+	url := base + "/switchover"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return err
