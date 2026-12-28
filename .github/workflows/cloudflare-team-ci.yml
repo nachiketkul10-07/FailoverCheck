@@ -53,6 +53,7 @@ jobs:
           sqlite3 /tmp/test_d1.db < cloudflare/worker/migrations/0002_report_artifacts.sql
           sqlite3 /tmp/test_d1.db < cloudflare/worker/migrations/0003_d1_artifact_naming.sql
           sqlite3 /tmp/test_d1.db < cloudflare/worker/migrations/0004_hardening_tokens.sql
+          sqlite3 /tmp/test_d1.db < cloudflare/worker/migrations/0005_global_usage_accounting.sql
           sqlite3 /tmp/test_d1.db ".tables"
       - name: Worker typecheck and Vitest suite
         working-directory: cloudflare/worker
