@@ -1,4 +1,5 @@
 import React from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
@@ -10,11 +11,14 @@ import {
   Play,
   Plus,
   Server,
+  ShieldCheck,
   Terminal,
   Trash2,
   XCircle,
 } from 'lucide-react';
 import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
@@ -35,6 +39,49 @@ function parseJSONSafe<T>(raw: string | undefined, fallback: T): T {
   }
 }
 
+interface DiscoveredCaps {
+  postgres_connected?: boolean;
+  pg_version?: string;
+  has_replica?: boolean;
+  has_patroni?: boolean;
+  has_etcd?: boolean;
+  has_haproxy?: boolean;
+  has_toxiproxy?: boolean;
+  has_failover_adapter?: boolean;
+  has_dcs_isolation_adapter?: boolean;
+}
+
+interface DiscoveredTopo {
+  pg_topology_type?: string;
+  writer?: { label?: string; reachable?: boolean; in_recovery?: boolean; role?: string; server_port?: number; error?: string };
+  reader?: { label?: string; reachable?: boolean; in_recovery?: boolean; role?: string; server_port?: number };
+  reader_read_only?: boolean;
+  replication?: { streaming_replicas?: number; state?: string; replay_lag_bytes?: number };
+}
+
+function getScenarioPrereqs(
+  scenarioId: string,
+  caps: DiscoveredCaps,
+  destructiveEnabled: boolean,
+  isProd: boolean
+): Array<{ label: string; ok: boolean }> {
+  const base = [{ label: 'PostgreSQL', ok: Boolean(caps.postgres_connected) }];
+  if (scenarioId === 'fc-06-replication-health') return base;
+  if (scenarioId === 'fc-05-tx-uncertainty') return base;
+  base.push({ label: isProd ? 'Non-prod env' : 'Destructive enabled', ok: !isProd && destructiveEnabled });
+  if (scenarioId === 'fc-01-primary-crash') {
+    base.push({ label: 'Failover adapter', ok: Boolean(caps.has_failover_adapter) });
+  } else if (scenarioId === 'fc-02-planned-switchover') {
+    base.push({ label: 'Replica', ok: Boolean(caps.has_replica) });
+    base.push({ label: 'Patroni', ok: Boolean(caps.has_patroni) });
+  } else if (scenarioId === 'fc-03-network-interruption' || scenarioId === 'fc-04-network-latency') {
+    base.push({ label: 'Toxiproxy', ok: Boolean(caps.has_toxiproxy) });
+  } else if (scenarioId === 'fc-07-dcs-isolation') {
+    base.push({ label: 'DCS adapter', ok: Boolean(caps.has_dcs_isolation_adapter) });
+  }
+  return base;
+}
+
 export function EnvironmentsPage() {
   const qc = useQueryClient();
   const teamId = localStorage.getItem('fc_team_id') || '';
@@ -47,6 +94,9 @@ export function EnvironmentsPage() {
   const [arch, setArch] = React.useState<'amd64' | 'arm64'>('amd64');
   const [enrollCode, setEnrollCode] = React.useState<string | null>(null);
   const [enrolledEnvName, setEnrolledEnvName] = React.useState<string>('');
+  const [scenarioFilter, setScenarioFilter] = React.useState<'all' | 'ready' | 'blocked'>('all');
+  const [jobFilter, setJobFilter] = React.useState<'all' | 'passed' | 'failed' | 'active'>('all');
+  const [reportScenarioFilter, setReportScenarioFilter] = React.useState<string>('all');
   const [inspectJobId, setInspectJobId] = React.useState<string>('');
   const [inspectReportId, setInspectReportId] = React.useState<string>('');
   const [cmpA, setCmpA] = React.useState('');
@@ -116,7 +166,6 @@ export function EnvironmentsPage() {
     enabled: Boolean(teamId && cmpA && cmpB && cmpA !== cmpB),
   });
 
-  // 1-Click: Register Environment + Generate Agent Enrollment Code together
   const oneClickConnectMut = useMutation({
     mutationFn: async () => {
       const cleanName = envName.trim();
@@ -138,6 +187,17 @@ export function EnvironmentsPage() {
       toast.success(`Environment "${env.name}" created & agent token ready!`);
       void qc.invalidateQueries({ queryKey: ['cloud-envs', teamId] });
       void qc.invalidateQueries({ queryKey: ['cloud-agents', teamId] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const updateEnvMut = useMutation({
+    mutationFn: (payload: { is_destructive_enabled: boolean; require_two_person_approval: boolean }) =>
+      cloudClient.updateEnvironment(teamId, activeEnvId, payload),
+    onSuccess: () => {
+      toast.success('Environment safety settings updated');
+      void qc.invalidateQueries({ queryKey: ['cloud-envs', teamId] });
+      void qc.invalidateQueries({ queryKey: ['cloud-env-scenarios', teamId, activeEnvId] });
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -209,21 +269,21 @@ export function EnvironmentsPage() {
   const passedJobs = jobs.filter((j) => j.status === 'passed').length;
   const passRate = completedJobs.length > 0 ? ((passedJobs / completedJobs.length) * 100).toFixed(1) : '—';
 
-  const activeCaps = parseJSONSafe<{ postgres_connected?: boolean; pg_version?: string; has_replica?: boolean }>(
-    activeEnv?.capabilities_json,
-    {}
-  );
-  const activeTopo = parseJSONSafe<{ writer?: { role?: string; server_port?: number }; replication?: { streaming_replicas?: number } }>(
-    activeEnv?.discovered_topology_json,
-    {}
-  );
+  const activeCaps = parseJSONSafe<DiscoveredCaps>(activeEnv?.capabilities_json, {});
+  const activeTopo = parseJSONSafe<DiscoveredTopo>(activeEnv?.discovered_topology_json, {});
+  const isDestructiveOn = Boolean(activeEnv?.is_destructive_enabled);
+  const isTwoPersonOn = activeEnv?.require_two_person_approval !== 0 && activeEnv?.require_two_person_approval !== false;
+  const isProdEnv = activeEnv?.env_class === 'production';
 
   const cloudUrl = CLOUD_API_URL || window.location.origin;
   const installCmd = enrollCode
     ? `curl -fsSL https://raw.githubusercontent.com/nachiketkul10-07/FailoverCheck/main/packaging/systemd/install.sh | sudo FC_CLOUD_URL="${cloudUrl}" FC_ENROLL_CODE="${enrollCode}" FC_ARCH="${arch}" bash`
     : '';
 
-  const chartData = [...reports]
+  const filteredReports = reports.filter(
+    (r) => reportScenarioFilter === 'all' || r.scenario_id === reportScenarioFilter
+  );
+  const chartData = [...filteredReports]
     .slice(0, 12)
     .reverse()
     .map((r) => ({
@@ -235,15 +295,38 @@ export function EnvironmentsPage() {
 
   const usage = usageQuery.data;
   const todayWrites = usage?.daily_counters?.[0]?.d1_writes ?? 0;
+  const usageSeries = [...(usage?.daily_counters || [])]
+    .slice(0, 14)
+    .reverse()
+    .map((d) => ({
+      day: d.period_day.slice(5),
+      writes: d.d1_writes,
+      requests: d.worker_requests,
+    }));
+
+  const filteredScenarios = (scenariosQuery.data?.scenarios || []).filter((s) => {
+    if (scenarioFilter === 'ready') return s.supported;
+    if (scenarioFilter === 'blocked') return !s.supported;
+    return true;
+  });
+
+  const filteredJobs = jobs.filter((j) => {
+    if (jobFilter === 'passed') return j.status === 'passed';
+    if (jobFilter === 'failed') return j.status === 'failed';
+    if (jobFilter === 'active') return ['pending_approval', 'queued', 'leased', 'running'].includes(j.status);
+    return true;
+  });
+
+  const inspectedJson = reportJsonQuery.data as Record<string, any> | undefined;
 
   return (
     <div className="content">
       <div className="title">
         <div>
           <span className="eyebrow">CLOUD CONTROL PLANE · ANALYTICS &amp; ONBOARDING</span>
-          <h1>Team Dashboard, Agents &amp; Reports</h1>
+          <h1>Team Dashboard, Topology &amp; Reports</h1>
           <p>
-            Connect your PostgreSQL cluster in one click, run capability-verified tests, and inspect live D1 evidence reports &amp; analytics.
+            Connect your PostgreSQL cluster in one click, inspect live capabilities, run tests, and explore D1 evidence reports.
           </p>
         </div>
       </div>
@@ -280,7 +363,7 @@ export function EnvironmentsPage() {
         </div>
       </div>
 
-      {/* 1-Click Connect Database + Guided Agent Setup */}
+      {/* 1-Click Connect Database + Active Environment Controls */}
       <div className="dashgrid">
         <section className="panel">
           <div className="panelhead">
@@ -330,7 +413,7 @@ export function EnvironmentsPage() {
 
         <section className="panel">
           <div className="panelhead">
-            <h2>Active Environment &amp; Agent Pairing</h2>
+            <h2>Active Environment &amp; Safety Controls</h2>
             <span>OUTBOUND HTTPS</span>
           </div>
           <div className="topo-wrap form-grid">
@@ -348,14 +431,35 @@ export function EnvironmentsPage() {
                 ))}
               </select>
             </label>
-            <div className="checkrow">
-              <span>PostgreSQL Discovery</span>
-              <b>
-                {activeCaps.postgres_connected
-                  ? `Connected · PG ${activeCaps.pg_version || ''} · ${activeTopo.writer?.role || 'primary'} (port ${activeTopo.writer?.server_port || 5432})`
-                  : 'Not connected yet'}
-              </b>
-            </div>
+            {activeEnv && !isProdEnv && (
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                <button
+                  className={isDestructiveOn ? 'primary' : 'btn-secondary'}
+                  disabled={updateEnvMut.isPending}
+                  onClick={() =>
+                    updateEnvMut.mutate({
+                      is_destructive_enabled: !isDestructiveOn,
+                      require_two_person_approval: isTwoPersonOn,
+                    })
+                  }
+                >
+                  <ShieldCheck size={13} />{' '}
+                  {isDestructiveOn ? 'Destructive Tests: ON' : 'Enable Destructive Tests'}
+                </button>
+                <button
+                  className={isTwoPersonOn ? 'btn-secondary' : 'primary'}
+                  disabled={updateEnvMut.isPending}
+                  onClick={() =>
+                    updateEnvMut.mutate({
+                      is_destructive_enabled: isDestructiveOn,
+                      require_two_person_approval: !isTwoPersonOn,
+                    })
+                  }
+                >
+                  {isTwoPersonOn ? '2-Person Approval: ON' : '2-Person Approval: OFF'}
+                </button>
+              </div>
+            )}
             <label className="form-field">
               New Agent Name (optional)
               <input
@@ -374,6 +478,51 @@ export function EnvironmentsPage() {
           </div>
         </section>
       </div>
+
+      {/* Live Discovered PostgreSQL Topology & HA Stack Inspector */}
+      {activeEnv && (
+        <section className="panel">
+          <div className="panelhead">
+            <h2>Live Discovered Topology — {activeEnv.name}</h2>
+            <span>{activeCaps.has_replica ? 'HA CLUSTER' : 'SINGLE-NODE ENDPOINT'}</span>
+          </div>
+          <div className="statgrid" style={{ padding: 14 }}>
+            <div className="stat">
+              <label>Writer Endpoint</label>
+              <strong>{activeCaps.postgres_connected ? activeTopo.writer?.role || 'primary' : 'offline'}</strong>
+              <small className="neutral">
+                <i /> {activeCaps.postgres_connected ? `PG ${activeCaps.pg_version || ''} · port ${activeTopo.writer?.server_port || 5432}` : 'Waiting for agent discovery'}
+              </small>
+            </div>
+            <div className="stat">
+              <label>Streaming Replicas</label>
+              <strong>{activeTopo.replication?.streaming_replicas ?? 0}</strong>
+              <small className="neutral">
+                <i /> {activeCaps.has_replica ? `Lag ${activeTopo.replication?.replay_lag_bytes ?? 0} B` : 'No replica detected (managed single endpoint)'}
+              </small>
+            </div>
+            <div className="stat">
+              <label>HA &amp; Fault Stack</label>
+              <strong>{activeCaps.has_patroni ? 'Patroni HA' : 'Standalone'}</strong>
+              <small className="neutral">
+                <i /> Patroni: {activeCaps.has_patroni ? '✓' : '✗'} · etcd: {activeCaps.has_etcd ? '✓' : '✗'} · Toxiproxy: {activeCaps.has_toxiproxy ? '✓' : '✗'}
+              </small>
+            </div>
+            <div className="stat">
+              <label>Full 7-Scenario HA Lab</label>
+              <strong>{activeCaps.has_patroni && activeCaps.has_replica ? 'Ready' : 'Playground'}</strong>
+              <small className="neutral">
+                <i />{' '}
+                {activeCaps.has_patroni && activeCaps.has_replica ? (
+                  'All HA prerequisites detected'
+                ) : (
+                  <Link to="/playground">Run FC-01..07 in Built-in Patroni Lab →</Link>
+                )}
+              </small>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Guided 3-Step Agent Setup Card */}
       {enrollCode && (
@@ -423,7 +572,7 @@ export function EnvironmentsPage() {
         </section>
       )}
 
-      {/* Connected Agents & Scenario Matrix */}
+      {/* Connected Agents & Interactive Scenario Matrix */}
       <div className="dashgrid">
         <section className="panel">
           <div className="panelhead">
@@ -469,44 +618,66 @@ export function EnvironmentsPage() {
           <section className="panel">
             <div className="panelhead">
               <h2>Scenario Capability Matrix</h2>
-              <span>{activeCaps.has_replica ? 'HA CLUSTER' : 'SINGLE-NODE SAFE MODE'}</span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {(['all', 'ready', 'blocked'] as const).map((f) => (
+                  <button
+                    key={f}
+                    className={scenarioFilter === f ? 'primary' : 'btn-secondary'}
+                    onClick={() => setScenarioFilter(f)}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="table-scroll">
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Scenario</th>
+                    <th>Scenario &amp; Prerequisites</th>
                     <th>Status</th>
                     <th>Run</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(scenariosQuery.data?.scenarios || []).map((s) => (
-                    <tr key={s.id}>
-                      <td>
-                        <b>{s.code}</b> · {s.title}
-                      </td>
-                      <td>
-                        {s.supported ? (
-                          <span className="state-tag healthy">
-                            <CheckCircle2 size={12} style={{ marginRight: 4 }} />
-                            Ready
-                          </span>
-                        ) : (
-                          <span className="state-tag">{s.support_reason}</span>
-                        )}
-                      </td>
-                      <td>
-                        <button
-                          className="primary"
-                          disabled={!s.supported || submitJobMut.isPending}
-                          onClick={() => submitJobMut.mutate(s.id)}
-                        >
-                          <Play size={12} /> Run
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredScenarios.map((s) => {
+                    const prereqs = getScenarioPrereqs(s.id, activeCaps, isDestructiveOn, isProdEnv);
+                    return (
+                      <tr key={s.id}>
+                        <td>
+                          <div>
+                            <b>{s.code}</b> · {s.title}
+                          </div>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                            {prereqs.map((p) => (
+                              <span key={p.label} className={`state-tag ${p.ok ? 'healthy' : ''}`} style={{ fontSize: 11 }}>
+                                {p.ok ? '✓' : '✗'} {p.label}
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+                        <td>
+                          {s.supported ? (
+                            <span className="state-tag healthy">
+                              <CheckCircle2 size={12} style={{ marginRight: 4 }} />
+                              Ready
+                            </span>
+                          ) : (
+                            <span className="state-tag">{s.support_reason}</span>
+                          )}
+                        </td>
+                        <td>
+                          <button
+                            className="primary"
+                            disabled={!s.supported || submitJobMut.isPending}
+                            onClick={() => submitJobMut.mutate(s.id)}
+                          >
+                            <Play size={12} /> Run
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -514,19 +685,30 @@ export function EnvironmentsPage() {
         )}
       </div>
 
-      {/* Team Analytics Chart + Job Queue */}
+      {/* Interactive Analytics Charts */}
       <div className="dashgrid">
         <section className="panel">
           <div className="panelhead">
-            <h2>Team Test Analytics</h2>
-            <span>{reports.length} EVIDENCE REPORTS</span>
+            <h2>Team Test Analytics ({filteredReports.length} Reports)</h2>
+            <select
+              className="select-input"
+              style={{ width: 'auto', padding: '4px 8px' }}
+              value={reportScenarioFilter}
+              onChange={(e) => setReportScenarioFilter(e.target.value)}
+            >
+              <option value="all">All Scenarios</option>
+              <option value="fc-06-replication-health">FC-06 Diagnostics</option>
+              <option value="fc-05-tx-uncertainty">FC-05 Idempotency</option>
+              <option value="fc-01-primary-crash">FC-01 Primary Crash</option>
+              <option value="fc-02-planned-switchover">FC-02 Switchover</option>
+            </select>
           </div>
           <div style={{ padding: 14, height: 260 }}>
             {chartData.length === 0 ? (
               <div className="notice">
                 <div>
                   <Activity size={16} />
-                  <b>No test reports yet</b>
+                  <b>No test reports for this filter</b>
                   <p>Run FC-06 or FC-05 above to populate live analytics and downloadable D1 reports.</p>
                 </div>
               </div>
@@ -547,8 +729,45 @@ export function EnvironmentsPage() {
 
         <section className="panel">
           <div className="panelhead">
+            <h2>Daily D1 Usage &amp; API Requests</h2>
+            <span>FREE-TIER SAFEGUARD</span>
+          </div>
+          <div style={{ padding: 14, height: 260 }}>
+            {usageSeries.length === 0 ? (
+              <div className="notice">
+                <div>
+                  <b>No daily usage recorded yet</b>
+                  <p>Worker requests and estimated D1 row writes appear here automatically.</p>
+                </div>
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={usageSeries}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
+                  <XAxis dataKey="day" stroke="var(--muted)" fontSize={11} />
+                  <YAxis stroke="var(--muted)" fontSize={11} />
+                  <Tooltip />
+                  <Area type="monotone" dataKey="writes" name="Est. D1 Writes" stroke="#34d399" fill="rgba(52,211,153,0.18)" />
+                  <Area type="monotone" dataKey="requests" name="Worker Requests" stroke="#38bdf8" fill="rgba(56,189,248,0.15)" />
+                </AreaChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Job Queue + Evidence Reports */}
+      <div className="dashgrid">
+        <section className="panel">
+          <div className="panelhead">
             <h2>Job Queue &amp; Live Progress</h2>
-            <span>CLICK INSPECT FOR TIMELINE</span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {(['all', 'passed', 'failed', 'active'] as const).map((f) => (
+                <button key={f} className={jobFilter === f ? 'primary' : 'btn-secondary'} onClick={() => setJobFilter(f)}>
+                  {f}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="table-scroll">
             <table className="data-table">
@@ -561,7 +780,7 @@ export function EnvironmentsPage() {
                 </tr>
               </thead>
               <tbody>
-                {jobs.slice(0, 12).map((j) => (
+                {filteredJobs.slice(0, 12).map((j) => (
                   <tr key={j.id}>
                     <td className="mono">{j.id.slice(0, 8)}</td>
                     <td className="mono">{j.scenario_id}</td>
@@ -591,71 +810,66 @@ export function EnvironmentsPage() {
             </table>
           </div>
         </section>
-      </div>
 
-      {/* Evidence Reports Table (View + Download JSON/HTML/JUnit + Delete) */}
-      <section className="panel">
-        <div className="panelhead">
-          <h2>Stored Evidence Reports (D1 Bounded)</h2>
-          <span>JSON · HTML · JUNIT XML</span>
-        </div>
-        <div className="table-scroll">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Scenario</th>
-                <th>Outcome</th>
-                <th>Size</th>
-                <th>SHA-256</th>
-                <th>Created</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {reports.length === 0 ? (
+        <section className="panel">
+          <div className="panelhead">
+            <h2>Stored Evidence Reports (D1 Bounded)</h2>
+            <span>JSON · HTML · JUNIT XML</span>
+          </div>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
                 <tr>
-                  <td colSpan={6}>No reports generated yet.</td>
+                  <th>Scenario</th>
+                  <th>Outcome</th>
+                  <th>Size</th>
+                  <th>Actions</th>
                 </tr>
-              ) : (
-                reports.map((r) => (
-                  <tr key={r.id}>
-                    <td className="mono">{r.scenario_id}</td>
-                    <td>
-                      <span className={`state-tag ${r.outcome === 'passed' ? 'healthy' : ''}`}>{r.outcome}</span>
-                    </td>
-                    <td className="mono">{(r.size_bytes / 1024).toFixed(1)} KB</td>
-                    <td className="mono">{r.checksum_sha256.slice(0, 12)}…</td>
-                    <td className="mono">{r.created_at.slice(0, 19)}</td>
-                    <td style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      <button
-                        className="btn-secondary"
-                        onClick={() => {
-                          setInspectReportId(r.id);
-                          setInspectJobId(r.job_id);
-                        }}
-                      >
-                        <Database size={12} /> View
-                      </button>
-                      <a className="btn-secondary" href={cloudClient.reportDownloadUrl(teamId, r.id, 'json')} download={`report-${r.id.slice(0, 8)}.json`}>
-                        <Download size={12} /> JSON
-                      </a>
-                      <a className="btn-secondary" href={cloudClient.reportDownloadUrl(teamId, r.id, 'html')} target="_blank" rel="noreferrer">
-                        <Download size={12} /> HTML
-                      </a>
-                      <a className="btn-secondary" href={cloudClient.reportDownloadUrl(teamId, r.id, 'junit')} download={`report-${r.id.slice(0, 8)}.xml`}>
-                        <Download size={12} /> JUnit
-                      </a>
-                      <button className="btn-danger" onClick={() => deleteReportMut.mutate(r.id)}>
-                        <Trash2 size={12} />
-                      </button>
-                    </td>
+              </thead>
+              <tbody>
+                {filteredReports.length === 0 ? (
+                  <tr>
+                    <td colSpan={4}>No reports generated yet.</td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                ) : (
+                  filteredReports.map((r) => (
+                    <tr key={r.id}>
+                      <td className="mono">{r.scenario_id}</td>
+                      <td>
+                        <span className={`state-tag ${r.outcome === 'passed' ? 'healthy' : ''}`}>{r.outcome}</span>
+                      </td>
+                      <td className="mono">{(r.size_bytes / 1024).toFixed(1)} KB</td>
+                      <td style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <button
+                          className="btn-secondary"
+                          onClick={() => {
+                            setInspectReportId(r.id);
+                            setInspectJobId(r.job_id);
+                          }}
+                        >
+                          <Database size={12} /> View
+                        </button>
+                        <a className="btn-secondary" href={cloudClient.reportDownloadUrl(teamId, r.id, 'json')} download={`report-${r.id.slice(0, 8)}.json`}>
+                          <Download size={12} /> JSON
+                        </a>
+                        <a className="btn-secondary" href={cloudClient.reportDownloadUrl(teamId, r.id, 'html')} target="_blank" rel="noreferrer">
+                          <Download size={12} /> HTML
+                        </a>
+                        <a className="btn-secondary" href={cloudClient.reportDownloadUrl(teamId, r.id, 'junit')} download={`report-${r.id.slice(0, 8)}.xml`}>
+                          <Download size={12} /> JUnit
+                        </a>
+                        <button className="btn-danger" onClick={() => deleteReportMut.mutate(r.id)}>
+                          <Trash2 size={12} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
 
       {/* Interactive Job Timeline & Report Inspector */}
       {(inspectJobId || inspectReportId) && (
@@ -672,6 +886,38 @@ export function EnvironmentsPage() {
               Close
             </button>
           </div>
+          {inspectedJson && (
+            <div className="statgrid" style={{ padding: 14 }}>
+              <div className="stat">
+                <label>Duration</label>
+                <strong>{inspectedJson.duration_ms ?? '—'} ms</strong>
+                <small className="neutral">
+                  <i /> State: {inspectedJson.state || '—'}
+                </small>
+              </div>
+              <div className="stat">
+                <label>SQL Verified</label>
+                <strong>{inspectedJson.sql_verified ? 'YES' : 'NO'}</strong>
+                <small className="neutral">
+                  <i /> Cleanup: {inspectedJson.cleanup_status || '—'}
+                </small>
+              </div>
+              <div className="stat">
+                <label>Transactions</label>
+                <strong>{inspectedJson.transactions?.confirmed_writes ?? 0} ok</strong>
+                <small className="neutral">
+                  <i /> Duplicates blocked: {inspectedJson.transactions?.duplicate_blocked_count ?? 0} · Mismatch rejected: {inspectedJson.transactions?.payload_mismatch_count ?? 0}
+                </small>
+              </div>
+              <div className="stat">
+                <label>Consistency Model</label>
+                <strong>{inspectedJson.consistency ? (inspectedJson.consistency.valid ? 'VALID' : 'INVALID') : 'N/A'}</strong>
+                <small className="neutral">
+                  <i /> {inspectedJson.consistency?.model || 'Read-only diagnostics'}
+                </small>
+              </div>
+            </div>
+          )}
           <div className="dashgrid">
             <div className="topo-wrap">
               <b>Execution Event Timeline ({jobDetailQuery.data?.events?.length || 0} events)</b>
@@ -699,20 +945,20 @@ export function EnvironmentsPage() {
               </div>
             </div>
             <div className="topo-wrap">
-              <b>Evidence Report Summary</b>
+              <b>Evidence Report JSON</b>
               <pre className="mono" style={{ marginTop: 8, maxHeight: 280, overflow: 'auto', fontSize: 12 }}>
-                {reportJsonQuery.data
+                {inspectedJson
                   ? JSON.stringify(
                       {
-                        id: reportJsonQuery.data.id,
-                        scenario_id: reportJsonQuery.data.scenario_id,
-                        state: reportJsonQuery.data.state,
-                        duration_ms: reportJsonQuery.data.duration_ms,
-                        sql_verified: reportJsonQuery.data.sql_verified,
-                        cleanup_status: reportJsonQuery.data.cleanup_status,
-                        transactions: reportJsonQuery.data.transactions,
-                        consistency: reportJsonQuery.data.consistency,
-                        checksum_sha256: reportJsonQuery.data.checksum_sha256,
+                        id: inspectedJson.id,
+                        scenario_id: inspectedJson.scenario_id,
+                        state: inspectedJson.state,
+                        duration_ms: inspectedJson.duration_ms,
+                        sql_verified: inspectedJson.sql_verified,
+                        cleanup_status: inspectedJson.cleanup_status,
+                        transactions: inspectedJson.transactions,
+                        consistency: inspectedJson.consistency,
+                        checksum_sha256: inspectedJson.checksum_sha256,
                       },
                       null,
                       2
