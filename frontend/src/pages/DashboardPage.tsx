@@ -85,12 +85,12 @@ export function DashboardPage({
           <div>
             <b>
               {isError
-                ? 'Backend API is unreachable or waking from cold start'
+                ? 'Public Lab is unreachable or waking from cold start'
                 : `Cluster state: ${status?.state || 'initializing'}`}
             </b>
             <p>
               {isError
-                ? 'Render Free instances sleep after 15 minutes of inactivity and take ~60 seconds to wake and bootstrap PostgreSQL + Patroni.'
+                ? 'Public Lab instances sleep after 15 minutes of inactivity and take ~60 seconds to wake and bootstrap PostgreSQL + Patroni. Use Team & Environments for always-on Cloudflare Control Plane.'
                 : status?.reason || 'Waiting for real cluster readiness checks.'}
             </p>
           </div>

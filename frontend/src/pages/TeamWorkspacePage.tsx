@@ -82,7 +82,7 @@ export function TeamWorkspacePage() {
             <span className="eyebrow">TEAM CONTROL PLANE · GITHUB OAUTH</span>
             <h1>Sign in to FailoverCheck Cloud</h1>
             <p>
-              Manage team workspaces, PostgreSQL environments, native Linux agents, and R2 evidence reports.
+              Manage team workspaces, PostgreSQL environments, native Linux agents, and D1-bounded evidence reports.
             </p>
           </div>
           <a className="primary" href={cloudClient.githubLoginUrl('/team')}>
